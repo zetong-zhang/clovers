@@ -103,7 +103,12 @@ jobs:
             } > BUILD_INFO.txt
             sha256sum "$binary" BUILD_INFO.txt LICENSE README.md > "$binary.sha256"
           )
-          tar -C dist -czf "$binary.tar.gz" "linux-web-native"
+          (
+            cd dist
+            tar -czf "$binary.tar.gz" "linux-web-native"
+          )
+          test -s "dist/$binary.tar.gz"
+          test -s "dist/linux-web-native/$binary.sha256"
 
       - name: Show artifact summary
         shell: bash
