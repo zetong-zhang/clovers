@@ -1,0 +1,129 @@
+name: Build Linux WEB native-static artifact
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches:
+      - "**"
+    tags-ignore:
+      - "**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-web-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Linux x86_64 WEB NATIVE STATIC
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Verify runner CPU features
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -qw avx /proc/cpuinfo
+          grep -qw avx2 /proc/cpuinfo
+          grep -qw fma /proc/cpuinfo
+
+      - name: Install static zlib
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zlib1g-dev
+
+      - name: Build WEB NATIVE STATIC
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -B \
+            BUILD_DIR=build/linux-web-native \
+            WEB=1 \
+            NATIVE=1 \
+            STATIC=1 \
+            EXT=-web-linux-x86_64-native-static \
+            clovers-web-linux-x86_64-native-static
+
+      - name: Verify artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary=clovers-web-linux-x86_64-native-static
+
+          test -x "$binary"
+          file "$binary" | grep -F "ELF 64-bit LSB executable, x86-64"
+          file "$binary" | grep -F "statically linked"
+
+          ldd "$binary" > build/ldd.txt 2>&1 || true
+          grep -F "not a dynamic executable" build/ldd.txt
+
+          "$binary" -v
+          "$binary" -h 2>&1 | grep -F -- "-x, --debug"
+          objdump -d "$binary" | grep -m1 -E "vfmadd|ymm"
+
+          "$binary" -q -i example.fa \
+            -o build/web-smoke.gff \
+            -x build/web-smoke.bin \
+            -T 4
+          test -s build/web-smoke.gff
+          test -s build/web-smoke.bin
+
+      - name: Package artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary=clovers-web-linux-x86_64-native-static
+          package_dir=dist/linux-web-native
+
+          mkdir -p "$package_dir"
+          cp "$binary" "$package_dir/$binary"
+          cp LICENSE README.md "$package_dir/"
+          strip --strip-all "$package_dir/$binary"
+          "$package_dir/$binary" -v
+          "$package_dir/$binary" -q -i example.fa \
+            -o build/web-packaged.gff \
+            -T 4
+          test -s build/web-packaged.gff
+          (
+            cd "$package_dir"
+            {
+              echo "commit=$GITHUB_SHA"
+              echo "ref=$GITHUB_REF"
+              echo "compiler=$(g++ -dumpfullversion)"
+              echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+              echo "flags=-DWEB -O3 -std=c++17 -fopenmp -mavx -mfma -mavx2 -static -lz"
+            } > BUILD_INFO.txt
+            sha256sum "$binary" BUILD_INFO.txt LICENSE README.md > "$binary.sha256"
+          )
+          tar -C dist -czf "$binary.tar.gz" "linux-web-native"
+
+      - name: Show artifact summary
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary=clovers-web-linux-x86_64-native-static
+          {
+            echo "## Linux WEB native-static artifact"
+            echo
+            echo '```text'
+            cat "dist/linux-web-native/$binary.sha256"
+            file "dist/linux-web-native/$binary"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: clovers-web-linux-x86_64-native-static
+          path: |
+            dist/clovers-web-linux-x86_64-native-static.tar.gz
+            dist/linux-web-native/clovers-web-linux-x86_64-native-static.sha256
+          if-no-files-found: error

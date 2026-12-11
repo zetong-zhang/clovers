@@ -4,6 +4,7 @@
 #           make OPENMP=0            no OpenMP (no libgomp/libomp needed)
 #           make NATIVE=1            AVX/FMA/AVX2 (pre-Haswell CPUs crash)
 #           make STATIC=1            static binary
+#           make WEB=1               enable the web-service build features
 # Install:  make install PREFIX=/usr
 #
 # Overridable: CXX CPPFLAGS CXXFLAGS LDFLAGS LDLIBS PREFIX DESTDIR INSTALL
@@ -25,11 +26,16 @@ DESTDIR  ?=
 CXXFLAGS += -std=c++17
 CPPFLAGS += -DZLIB
 
+WEB    ?= 0
 OPENMP ?= 1
 STATIC ?= 0
 NATIVE ?= 0
 OPENMP_FLAGS ?= -fopenmp
 OPENMP_LIBS  ?= -fopenmp
+
+ifeq ($(WEB),1)
+    CPPFLAGS += -DWEB
+endif
 
 ifeq ($(OPENMP),1)
     CXXFLAGS += $(OPENMP_FLAGS)
