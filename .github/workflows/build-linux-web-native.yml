@@ -65,11 +65,11 @@ jobs:
           ldd "$binary" > build/ldd.txt 2>&1 || true
           grep -F "not a dynamic executable" build/ldd.txt
 
-          "$binary" -v
-          "$binary" -h 2>&1 | grep -F -- "-x, --debug"
+          ./"$binary" -v
+          ./"$binary" -h 2>&1 | grep -F -- "-x, --debug"
           objdump -d "$binary" | grep -m1 -E "vfmadd|ymm"
 
-          "$binary" -q -i example.fa \
+          ./"$binary" -q -i example.fa \
             -o build/web-smoke.gff \
             -x build/web-smoke.bin \
             -T 4
