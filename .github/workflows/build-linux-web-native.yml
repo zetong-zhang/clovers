@@ -85,7 +85,7 @@ jobs:
 
           mkdir -p "$package_dir"
           cp "$binary" "$package_dir/$binary"
-          cp LICENSE README.md "$package_dir/"
+          cp LICENSE "$package_dir/"
           strip --strip-all "$package_dir/$binary"
           "$package_dir/$binary" -v
           "$package_dir/$binary" -q -i example.fa \
@@ -101,14 +101,20 @@ jobs:
               echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
               echo "flags=-DWEB -O3 -std=c++17 -fopenmp -mavx -mfma -mavx2 -static -lz"
             } > BUILD_INFO.txt
-            sha256sum "$binary" BUILD_INFO.txt LICENSE README.md > "$binary.sha256"
+            sha256sum "$binary" BUILD_INFO.txt LICENSE > "$binary.sha256"
           )
+          archive="$PWD/dist/$binary.tar.gz"
           (
-            cd dist
-            tar -czf "$binary.tar.gz" "linux-web-native"
+            cd "$package_dir"
+            tar -czf "$archive" \
+              "$binary" BUILD_INFO.txt LICENSE "$binary.sha256"
           )
-          test -s "dist/$binary.tar.gz"
-          test -s "dist/linux-web-native/$binary.sha256"
+          test -s "$archive"
+          tar -tzf "$archive" | sort > build/tar-actual.txt
+          printf '%s\n' \
+            "$binary" BUILD_INFO.txt LICENSE "$binary.sha256" \
+            | sort > build/tar-expected.txt
+          diff -u build/tar-expected.txt build/tar-actual.txt
 
       - name: Show artifact summary
         shell: bash
@@ -120,6 +126,8 @@ jobs:
             echo
             echo '```text'
             cat "dist/linux-web-native/$binary.sha256"
+            echo
+            tar -tzf "dist/$binary.tar.gz"
             file "dist/linux-web-native/$binary"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -128,7 +136,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: clovers-web-linux-x86_64-native-static
-          path: |
-            dist/clovers-web-linux-x86_64-native-static.tar.gz
-            dist/linux-web-native/clovers-web-linux-x86_64-native-static.sha256
+          path: dist/clovers-web-linux-x86_64-native-static.tar.gz
           if-no-files-found: error
