@@ -3,9 +3,9 @@
  * 
  * @copyright (C)2026 TUBIC, Tianjin University
  * @authors:  Zetong Z, You Z, Lin Y*, Gao F*
- * @version   1.2.3
+ * @version   1.2.4
  * @date      2026-05-01
- * @modified  2026-11-10
+ * @modified  2026-12-13
  * @license:  GNU-GPLv3
  */
 #pragma once
@@ -54,7 +54,7 @@ static_assert(sizeof(float) == 4, "embedded MLP weights require 32-bit float");
 /* to_string */
 #define Str std::to_string
 /* software version */
-#define VERSION "CLOVERS_v1.2.3"
+#define VERSION "CLOVERS_v1.2.4"
 /* no throw memory error new */
 #define NEW new (std::nothrow)
 /* The buffer size for file reading. */
@@ -413,6 +413,8 @@ namespace bioinfo {
       private:
         str        prot;  // protein sequence
         str         seq;  // nucleotide sequence
+        str     repaired; // frameshift-corrected nucleotide sequence
+        std::vector<std::pair<int,int>> cds_spans;  // selected-strand CDS spans
       public:
         int         idx;  // unique index
         scaffold  *host;  // host scaffold
@@ -434,6 +436,10 @@ namespace bioinfo {
         float t_score=0;  // total score
 
         int edge_type=0;  // edge (partial 5'-end/3'-end)
+        int   family=-1;  // candidate family shared by a repaired variant
+        int   fs_pos=-1;  // 0-based genomic position of the repaired event
+        char fs_kind=0;   // 'D' skips an inserted base, 'I' inserts N
+        char fs_base=0;   // skipped base, or N for an inferred insertion
         size_t   minlen;  // mininum length
         orf(): host(nullptr) {}
         orf(scaffold *host, int_arr &&starts, int_arr &&types, int end, char strand, size_t minlen): 
@@ -453,6 +459,7 @@ namespace bioinfo {
         }
         /* safe circular sequence indexing function */
         char operator[](size_t idx){
+            if (!repaired.empty()) return repaired[idx];
             return host->at((size_t) start+idx, strand);
         }
         /* overlapped length between two ORFs */
@@ -470,6 +477,8 @@ namespace bioinfo {
         }
         /* set alternative start as true start */
         int set_start(int idx) {
+            // A repaired ORF has a frame path tied to its current start.
+            if (!repaired.empty()) return 1;
             int plen = end - starts[idx];
             if (plen >= (int) minlen && starts[idx] != start) {
                 start = starts[idx]; 
@@ -478,20 +487,125 @@ namespace bioinfo {
             }
             return 1;
         }
+        /* true only while the chosen start is still the contig-edge seed */
+        bool partial5() const {
+            return !starts.empty() && start == starts[0]
+                && !types.empty() && types[0] == 5;
+        }
         /* initialize edge type, GC content and G2 bias */
         void init(bool partial3=false) {
             // codon type 5 marks a partial 5'-end (no in-frame start codon)
-            if (!types.empty() && types[0] == 5) edge_type = 5;
+            if (!fs_kind && !types.empty() && types[0] == 5) edge_type = 5;
             if (partial3) edge_type += 3;  // mark a partial 3'-end
             // calculate gc content and g2 bias
             int gc = 0, G2 = 0;
-            for (int ps = start; ps < end; ps ++) {
-                int c = BASE2ADDR[host->at(ps, strand)];
+            for (int i = 0; i < len; i ++) {
+                int c = BASE2ADDR[(unsigned char) (*this)[i]];
                 gc += (int) (c == 1 || c == 3);
-                G2 += (int) (c == 3 && (ps-start)%3 == 1);
+                G2 += (int) (c == 3 && i%3 == 1);
             }
             gc_cont = (float) gc / len;
             G2_cont = (float) G2 * 3 / len;
+        }
+        /* one-codon base address from the ORF's (possibly repaired) sequence */
+        int codon_addr(int pos) {
+            int a = BASE2ADDR[(unsigned char) (*this)[pos]];
+            int b = BASE2ADDR[(unsigned char) (*this)[pos+1]];
+            int c = BASE2ADDR[(unsigned char) (*this)[pos+2]];
+            if (a < 0 || b < 0 || c < 0) return -1;
+            return a*16 + b*4 + c;
+        }
+        /*
+         * Conservative ab initio rescue of one frameshift.  An extra base is
+         * skipped; a missing base is represented by N.  The candidate is kept
+         * only when it adds at least one minimum-length gene segment and reaches
+         * a valid terminal stop within the normal 50-kb ORF limit.
+         */
+        bool repair_frameshift() {
+            if (!repaired.empty() || (edge_type != 0 && edge_type != 5) || len < 3)
+                return false;
+
+            const int max_len = 50000;
+            const int available = host->circ
+                ? std::min(max_len, (int) host->len)
+                : std::min(max_len, (int) host->len - start);
+            if (available < len + MIN_LEN) return false;
+
+            int best_len = -1, best_consumed = -1;
+            char best_kind = 0;
+            const int dpos = len - 3;  // first base of the premature stop codon
+
+            for (char kind : {'D', 'I'}) {
+                const int scan_limit = available - (kind == 'D');
+                auto base = [&](int pos) -> char {
+                    if (kind == 'D') {
+                        int src = pos < dpos ? pos : pos + 1;
+                        return host->at((size_t) start + src, strand);
+                    }
+                    if (pos == dpos) return 'N';
+                    int src = pos < dpos ? pos : pos - 1;
+                    return host->at((size_t) start + src, strand);
+                };
+
+                int stop_end = -1;
+                for (int pos = 0; pos + 3 <= scan_limit; pos += 3) {
+                    int a = BASE2ADDR[(unsigned char) base(pos)];
+                    int b = BASE2ADDR[(unsigned char) base(pos+1)];
+                    int c = BASE2ADDR[(unsigned char) base(pos+2)];
+                    if (a < 0 || b < 0 || c < 0) continue;
+                    if (trans_tbl[a*16 + b*4 + c] == '*') {
+                        stop_end = pos + 3;
+                        break;
+                    }
+                }
+                int consumed = stop_end + (kind == 'D' ? 1 : -1);
+                if (stop_end < len + MIN_LEN || consumed > available) continue;
+
+                // Prefer the longest valid rescue; ties prefer deleting an
+                // extra base because it does not introduce an unknown base.
+                if (stop_end > best_len ||
+                    (stop_end == best_len && kind == 'D' && best_kind == 'I')) {
+                    best_len = stop_end;
+                    best_consumed = consumed;
+                    best_kind = kind;
+                }
+            }
+            if (best_len < 0) return false;
+
+            repaired.resize(best_len);
+            auto base = [&](int pos) -> char {
+                if (best_kind == 'D') {
+                    int src = pos < dpos ? pos : pos + 1;
+                    return host->at((size_t) start + src, strand);
+                }
+                if (pos == dpos) return 'N';
+                int src = pos < dpos ? pos : pos - 1;
+                return host->at((size_t) start + src, strand);
+            };
+            for (int i = 0; i < best_len; i ++) repaired[i] = base(i);
+
+            const int dgenome = start + dpos;
+            end = start + best_consumed;
+            len = best_len;
+            fs_pos = dgenome;
+            fs_kind = best_kind;
+            fs_base = best_kind == 'D' ? host->at(dgenome, strand) : 'N';
+            if (edge_type == 5) {
+                for (size_t i = 0; i < starts.size(); i ++) {
+                    if (starts[i] == start && types[i] == 0) {
+                        edge_type = 0;
+                        break;
+                    }
+                }
+            }
+
+            cds_spans.clear();
+            if (dpos > 0) cds_spans.emplace_back(start, dgenome);
+            cds_spans.emplace_back(
+                best_kind == 'D' ? dgenome + 1 : dgenome, end);
+            seq.clear();
+            prot.clear();
+            return true;
         }
         /* convert base to offset address */
         int addr(int idx, int offset, int order) {
@@ -515,7 +629,8 @@ namespace bioinfo {
             oss << host->name << ':' << rstart << ".." << rend << '(' << (strand?'-':'+') << ')'
                 << " ID=ORF" << std::setw(6) << std::setfill('0') << id+1
                 << ";score=" << std::fixed << std::setprecision(3) << t_score
-                << ";paritial=" << (edge_type>=5) << (edge_type==3 || edge_type==8);
+                << ";partial=" << partial5() << (edge_type==3 || edge_type==8);
+            if (fs_kind) oss << ";frameshift=" << (fs_kind=='D'?"deletion":"insertion");
             return oss.str();
         }
         /* get the corresponding protein sequence */
@@ -529,7 +644,7 @@ namespace bioinfo {
                         prot[0] = 'M';
                         continue;
                     }
-                    int off = addr(-1, i*3, 2);
+                    int off = codon_addr(i*3);
                     prot[i] = (off >= 0 ? trans_tbl[off] : 'X');
                 }
             }
@@ -537,6 +652,7 @@ namespace bioinfo {
         }
         /* get the nucleotide sequence */
         str sequence() {
+            if (!repaired.empty()) return repaired;
             if (seq.empty()) {
                 str &chr = host->strands[strand];
                 if ((size_t) end <= host->len) seq = chr.substr((size_t) start, (size_t) (end-start));
@@ -548,15 +664,79 @@ namespace bioinfo {
             }
             return seq;
         }
+        /* normalize CDS spans to 1-based display coordinates */
+        std::vector<std::pair<int,int>> display_spans() {
+            std::vector<std::pair<int,int>> spans;
+            auto add = [&](int s, int e) {
+                if (strand) {
+                    int rs = (int) host->len - e + 1;
+                    int re = (int) host->len - s;
+                    spans.emplace_back(rs, re);
+                } else {
+                    spans.emplace_back(s + 1, e);
+                }
+            };
+            if (cds_spans.empty()) {
+                int s = start, e = end;
+                if (host->circ) {
+                    s = (int) (((long long) s % (long long) host->len + host->len)
+                               % host->len);
+                    e = s + len;
+                }
+                if (e <= (int) host->len) add(s, e);
+                else {
+                    add(s, (int) host->len);
+                    add(0, e - (int) host->len);
+                }
+            } else {
+                for (auto &span : cds_spans) {
+                    int s = span.first, e = span.second;
+                    if (host->circ) {
+                        s = (int) (((long long) s % (long long) host->len + host->len)
+                                   % host->len);
+                        e = s + (span.second - span.first);
+                    }
+                    if (e <= (int) host->len) add(s, e);
+                    else {
+                        add(s, (int) host->len);
+                        add(0, e - (int) host->len);
+                    }
+                }
+            }
+            std::sort(spans.begin(), spans.end());
+            return spans;
+        }
+        /* one-based position of the repaired event on the display strand */
+        int fs_display_pos() const {
+            int pos = fs_pos % (int) host->len;
+            pos += (pos < 0) * (int) host->len;
+            return strand ? (int) host->len - pos : pos + 1;
+        }
+        str frameshift_attributes() const {
+            if (!fs_kind) return "";
+            std::ostringstream oss;
+            oss << "frameshift=" << (fs_kind=='D' ? "deletion" : "insertion")
+                << ";fs_pos=" << fs_display_pos()
+                << ";fs_base=" << fs_base;
+            return oss.str();
+        }
         /* convert to GFF line */
         str to_gff() {
             str type = (i_score >= 0 ? "CDS" : "ORF");
             std::ostringstream oss;
-            oss << host->name << '\t' << VERSION << '\t' << type << '\t' << rstart << '\t' << rend << '\t'
-                << std::fixed << std::setprecision(3) << t_score << '\t' << (strand?'-':'+')
-                << "\t0\tID=ORF" << std::setw(6) << std::setfill('0') << idx+1 << ";partial=" 
-                << (edge_type>=5) << (edge_type==3 || edge_type==8) << ";r_score=" << std::fixed 
-                << std::setprecision(3) << r_score;
+            auto spans = display_spans();
+            str extra = frameshift_attributes();
+            for (size_t i = 0; i < spans.size(); i ++) {
+                if (i) oss << '\n';
+                oss << host->name << '\t' << VERSION << '\t' << type << '\t'
+                    << spans[i].first << '\t' << spans[i].second << '\t'
+                    << std::fixed << std::setprecision(3) << t_score << '\t'
+                    << (strand?'-':'+') << "\t0\tID=ORF"
+                    << std::setw(6) << std::setfill('0') << idx+1 << ";partial="
+                    << partial5() << (edge_type==3 || edge_type==8)
+                    << ";r_score=" << std::fixed << std::setprecision(3) << r_score;
+                if (!extra.empty()) oss << ';' << extra;
+            }
             return oss.str();
         }
         /* convert to BED line (BED6: chrom, chromStart(0-based), chromEnd(half-open), name, score, strand) */
@@ -566,7 +746,9 @@ namespace bioinfo {
             if (score > 1000) score = 1000;
             std::ostringstream oss;
             oss << host->name << '\t' << rstart-1 << '\t' << rend << "\tORF"
-                << std::setw(6) << std::setfill('0') << idx+1 << '\t' << score
+                << std::setw(6) << std::setfill('0') << idx+1;
+            if (fs_kind) oss << "_FS";
+            oss << '\t' << score
                 << '\t' << (strand?'-':'+') << '\n';
             return oss.str();
         }
@@ -575,20 +757,34 @@ namespace bioinfo {
             std::stringstream oss;
             oss << "     " << (i_score >= 0 ? "CDS" : "ORF") << "             ";
             if (strand) oss << "complement(";
-            if (rstart > rend) {
+            if (fs_kind) {
+                auto spans = display_spans();
+                oss << "join(";
+                for (size_t i = 0; i < spans.size(); i ++) {
+                    if (i) oss << ',';
+                    oss << spans[i].first << ".." << spans[i].second;
+                }
+                oss << ")";
+            } else if (rstart > rend) {
                 oss << "join(" << rstart << ".." << host->len << ",1.." << rend << ")";
             } else {
                 // '<' and '>' mark partial 5'-end and 3'-end respectively
-                if (strand?(edge_type==3||edge_type==8):(edge_type>=5)) oss << '<'; 
+                if (strand?(edge_type==3||edge_type==8):(edge_type>=5)) oss << '<';
                 oss << rstart << "..";
-                if (strand?(edge_type>=5):(edge_type==3||edge_type==8)) oss << '>'; 
+                if (strand?(edge_type>=5):(edge_type==3||edge_type==8)) oss << '>';
                 oss << rend;
             }
             oss << (strand ? ")\n" : "\n");
             oss << "                     /locus_tag=ORF" << std::setw(6) << std::setfill('0') << (idx+1) << "\n"
                    "                     /transl_table=" << table << "\n"
                    "                     /codon_start=1\n"
-                   "                     /note=\"Derived by protein-coding gene prediction method: " << VERSION << "\"\n"
+                   "                     /note=\"Derived by protein-coding gene prediction method: " << VERSION;
+            if (fs_kind) {
+                oss << "; " << (fs_kind=='D' ? "deleted" : "inserted")
+                    << " base at " << fs_display_pos()
+                    << " to repair a frameshift";
+            }
+            oss << "\"\n"
                    "                     /translation=\"" << translate() << "\"\n";
             return oss.str();
         }
@@ -600,6 +796,7 @@ namespace bioinfo {
         const int DIM;
         std::vector<orf> arr;   // inner array
         float *data = nullptr;  // zcurve data
+        int next_family = 0;    // unique candidate-family id
 
       public:
 
@@ -608,7 +805,12 @@ namespace bioinfo {
         /* override methods of vector */
         size_t size() { return arr.size(); }
         orf &operator[](size_t idx) { return arr.at(idx); }
-        void clear() { arr.clear(); delete[] data; data = nullptr;}
+        void clear() {
+            arr.clear();
+            delete[] data;
+            data = nullptr;
+            next_family = 0;
+        }
         void push_back(orf &item) { arr.push_back(item); }
 
         /* sort ORFs by GC content and allocate the feature matrix */
@@ -667,7 +869,8 @@ namespace bioinfo {
         }
         /* seek all the orfs in the sequence; meta_edges relaxes the minimum
          * length of contig-edge (partial) ORFs to 60 nt */
-        void locate_orfs(scaffold &seq, str_arr &start_types, str_arr &stop_types, size_t minlen, bool meta_edges = false) {
+        void locate_orfs(scaffold &seq, str_arr &start_types, str_arr &stop_types,
+                         size_t minlen, bool meta_edges = false) {
             std::vector<orf> cache;
             for (int strand = 0; strand < 2; strand ++) {
                 size_t count = 0;
@@ -694,6 +897,7 @@ namespace bioinfo {
                             types.push_back(match);
                         } else if (starts.size() && seq.codon_type(ps, strand, stop_types) > -1) {
                             arr.emplace_back(&seq, std::move(starts), std::move(types), (int) (ps+3), strand, minlen);
+                            arr.back().family = next_family ++;
                             // codon type 5 marks a partial 5'-end (contig edge)
                             bool partial5 = (!arr.back().types.empty() && arr.back().types[0] == 5);
                             int ml = (meta_edges && partial5) ? 60 : (int) minlen;
@@ -710,6 +914,7 @@ namespace bioinfo {
                         count += pcount;
                     } else if (starts.size()) {
                         arr.emplace_back(&seq, std::move(starts), std::move(types), (int) seq.len, strand, minlen);
+                        arr.back().family = next_family ++;
                         int ml = meta_edges ? 60 : (int) minlen;  // stop-less tail ORF
                         if (arr.back().len < ml || arr.back().len > 50000) arr.pop_back();
                         else arr.back().init(true);
@@ -727,6 +932,20 @@ namespace bioinfo {
                     }
                 }
             }
+        }
+
+        void retain(const std::vector<char> &keep) {
+            size_t j = 0;
+            for (size_t i = 0; i < arr.size(); i ++) {
+                if (!keep[i]) continue;
+                if (i != j) arr[j] = std::move(arr[i]);
+                j ++;
+            }
+            arr.resize(j);
+        }
+
+        void reindex() {
+            for (int i = 0; i < size(); i ++) arr[i].idx = i;
         }
 
         ~orfs() { delete[] data; }

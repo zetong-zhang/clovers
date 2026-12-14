@@ -1,6 +1,15 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
+## [1.2.4] - 2026-12-13
+
+### Added
+- `-F/--frameshift` enables conservative ab initio repair of one frameshift per predicted gene, including a 5'-partial ORF that overlaps a second call for the same CDS. Repaired GFF/GenBank records use multiple CDS segments when an extra base is skipped; missing bases are represented as `N` in nucleotide and protein outputs.
+
+### Fixed
+- ORFs whose 5' start was revised onto a real start codon (ATG/GTG/TTG) are no longer reported as 5'-partial (`partial=10`) in GFF3 and FASTA output; only ORFs that still begin at a contig edge keep the flag. Gene predictions are unchanged.
+- The FASTA header spells the attribute `partial` instead of `paritial`.
+
 ## [1.2.3] - 2026-11-10
 
 ### Changed

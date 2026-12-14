@@ -18,6 +18,9 @@ constexpr float EDGE_EXTRA  = 0.15F;    // extra for contig-edge ORFs
 constexpr float EDGE_ANCHOR = 0.70F;    // TIS bar for moving an edge ORF start
 constexpr int   EARLY_EXIT_K     = 5;   // candidates scored per ORF up front
 constexpr float EARLY_EXIT_THETA = 0.60F;  // early-exit confidence bar
+/* ab initio frameshift rescue: minimum coding-score gain over the truncated ORF */
+constexpr float FS_SCORE_GAIN = 0.50F;
+constexpr float FS_WEAK_TIS     = 0.01F;
 /* single-genome size cutoff (bp) for the TIS reviser preset */
 constexpr size_t SMALL_GENOME = 20000;
 
@@ -93,6 +96,8 @@ class Clovers {
             cxxopts::value<uint32_t>()->default_value("90"))
 
             ("c,circ",     "Treat default topology as circular.")
+
+            ("F,frameshift", "Enable conservative ab initio repair of one frameshift per predicted gene.")
         
             ("p,proc",     "Select procedure (single or meta).",
             cxxopts::value<str>()->default_value("single"))
@@ -143,7 +148,7 @@ class Clovers {
 
         if (argc <= 1 || args.count("help")) {
             Debug() << "- - - - - - - - - - - - - - - - - - - - - - - - - - - -\n"
-                       "PROTEIN-CODING GENE RECOGNITION SYSTEM OF CLOVERS 1.2.3\n\n"
+                       "PROTEIN-CODING GENE RECOGNITION SYSTEM OF CLOVERS 1.2.4\n\n"
                        "Copyright:  (C) 2003-2026 TUBIC, Tianjin University    \n"
                        "Authors:    Zetong Z, You Z, Lin Y*, Gao F*            \n"
                        "Date:       March 31, 2026                             \n"
@@ -159,7 +164,8 @@ class Clovers {
     }
 
     /* locate candidate ORFs on every scaffold with given start/stop codons */
-    void locate_orfs(str_arr &starts, str_arr &stops, int minlen, bool meta_edges = false) {
+    void locate_orfs(str_arr &starts, str_arr &stops, int minlen,
+                     bool meta_edges = false) {
         orfs.clear();
         for (auto &seq : genome) {
             if (seq.len >= minlen) {
@@ -204,6 +210,32 @@ class Clovers {
             }
         }
         return best_table;
+    }
+
+    /* Z-curve encode and run the GC-specific initial CDS model on a set */
+    void score_initial(bioinfo::orfs &set, bool verbose) {
+        zcurve::encode(set);
+        int gc_intv[N_MODELS] = {0};
+        {
+            float max_gc = 0.20;
+            for (int i = 0, j = 0; i < set.size(); i ++) {
+                if (set[i].gc_cont > max_gc && j < N_MODELS-1) {
+                    max_gc += 0.01;
+                    ++j;
+                }
+                gc_intv[j] ++;
+            }
+        }
+        int offset = 0;
+        if (verbose) Debug() << format_log("Initialization:", "0 %", true);
+        for (int i = 0; i < N_MODELS; i ++) {
+            model::mlp::predict(i, set, offset, gc_intv[i]);
+            if (verbose) {
+                Debug() << format_log("Initialization:", Str((int)(i*1.67))+" %", true);
+                if (i == N_MODELS-1) Debug() << '\n';
+            }
+            offset += gc_intv[i];
+        }
     }
 
   public:
@@ -270,31 +302,7 @@ class Clovers {
 
     /* Z-curve encode ORFs and score them with GC-specific MLP models. */
     Clovers &Init_Scores(bool debug=true) {
-        zcurve::encode(orfs);
-        int gc_intv[N_MODELS] = {0};
-        {
-            /* count ORFs per GC interval: 1% GC bins starting from 20%;
-               ORFs beyond the last model's GC range fall into the last bin */
-            float max_gc = 0.20;
-            for (int i = 0, j = 0; i < orfs.size(); i ++) {
-                if (orfs[i].gc_cont > max_gc && j < N_MODELS-1) {
-                    max_gc += 0.01;
-                    ++j;
-                }
-                gc_intv[j] ++;
-            }
-        }
-        int offset = 0;
-        if (debug) Debug() << format_log("Initialization:", "0 %", true);
-        for (int i = 0; i < N_MODELS; i ++) {
-            model::mlp::predict(i, orfs, offset, gc_intv[i]);
-            if (debug) {
-                Debug() << format_log("Initialization:", Str((int)(i*1.67))+" %", true);
-                if (i == N_MODELS-1) Debug() << '\n';
-            }
-            offset += gc_intv[i];
-        }
-        
+        score_initial(orfs, debug);
         return *this;
     }
 
@@ -339,8 +347,103 @@ class Clovers {
             ARG_ERR;
         }
         Debug() << format_log("Mininum Gene Length:", Str(minlen) + " nt");
+        bool repair = args.count("frameshift");
+        Debug() << format_log("Frameshift Repair:", repair ? "Enabled" : "Disabled");
         locate_orfs(STARTS, STOPS, minlen, proc == "Metagenome");
         Debug() << format_log("Number of Candidate ORFs:", Str(orfs.size()));
+        return *this;
+    }
+
+    /* Try one conservative frameshift rescue per already-called gene, including
+     * 5'-partial edge ORFs. Original and repaired variants are scored
+     * independently; the repaired variant replaces the original only when its
+     * coding evidence is clearly better or it absorbs an overlapping split
+     * fragment. */
+    Clovers &Frameshifts() {
+        if (!args.count("frameshift")) return *this;
+
+        bioinfo::orfs candidates;
+        for (int i = 0; i < genes.size(); i ++) {
+            const bioinfo::orf &item = genes[i];
+            if (item.i_score < 0.5F || item.fs_kind
+                || (item.edge_type != 0 && item.edge_type != 5)) continue;
+            if (item.r_score > 0.0F && item.r_score < 0.7F) continue;
+            bioinfo::orf candidate = item;
+            if (!candidate.repair_frameshift()) continue;
+            candidate.init();
+            candidates.push_back(candidate);
+        }
+        if (candidates.size()) {
+            candidates.init();
+            score_initial(candidates, false);
+        }
+
+        int repaired = 0;
+        std::vector<char> keep(genes.size(), 1);
+        for (int i = 0; i < candidates.size(); i ++) {
+            bioinfo::orf candidate = candidates[i];
+            for (int j = 0; j < genes.size(); j ++) {
+                if (!keep[j]) continue;
+                bioinfo::orf &original = genes[j];
+                if (original.family != candidate.family) continue;
+
+                int absorbed = -1;
+                for (int k = 0; k < genes.size(); k ++) {
+                    const bioinfo::orf &neighbor = genes[k];
+                    if (!keep[k] || k == j || neighbor.host != original.host
+                        || neighbor.strand != original.strand
+                        || neighbor.edge_type != 0
+                        || neighbor.start < original.end
+                        || neighbor.start >= candidate.end
+                        || std::abs(candidate.end - neighbor.end) > MIN_LEN
+                        || neighbor.r_score >= FS_WEAK_TIS
+                        || neighbor.i_score < 0.9F) continue;
+                    absorbed = k;
+                    break;
+                }
+                int split_fragment = -1;
+                if (original.edge_type == 5) {
+                    /* A partial 5' ORF and a strong ORF starting inside it are
+                     * often two calls for one frameshifted CDS. */
+                    for (int k = 0; k < genes.size(); k ++) {
+                        const bioinfo::orf &neighbor = genes[k];
+                        if (!keep[k] || k == j || neighbor.host != original.host
+                            || neighbor.strand != original.strand
+                            || neighbor.edge_type != 0
+                            || neighbor.start >= original.end
+                            || std::abs(candidate.end - neighbor.end) > MIN_LEN
+                            || neighbor.i_score < 0.5F) continue;
+                        split_fragment = k;
+                        break;
+                    }
+                }
+                bool score_rescue =
+                    candidate.i_score >= original.i_score + FS_SCORE_GAIN;
+                bool absorbed_fragment =
+                    absorbed >= 0 && original.r_score >= 0.7F
+                    && candidate.i_score + 0.10F >= original.i_score;
+                bool overlapping_fragment = split_fragment >= 0;
+                if ((score_rescue || absorbed_fragment || overlapping_fragment)
+                    && candidate.i_score >= std::max(0.7F,
+                       args["thres"].as<float>())) {
+                    bioinfo::orf &frozen = original;
+                    candidate.c_score = frozen.c_score;
+                    candidate.t_score = frozen.t_score;
+                    candidate.idx = frozen.idx;
+                    candidate.froze();
+                    original = candidate;
+                    if (absorbed >= 0) keep[absorbed] = 0;
+                    if (split_fragment >= 0) keep[split_fragment] = 0;
+                    repaired ++;
+                }
+                break;
+            }
+        }
+        if (repaired) {
+            genes.retain(keep);
+            genes.reindex();
+        }
+        Debug() << format_log("Frameshift Repairs:", Str(repaired));
         return *this;
     }
 
@@ -506,6 +609,7 @@ int main(int argc, char *argv[]) {
         . Init_Scores()
         . Revise_Orfs()
         . Csvm_Scores()
+        . Frameshifts()
         . Save_Result()
         . Report_Gols();
 }
