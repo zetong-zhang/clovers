@@ -15,10 +15,9 @@
 [![GPLv3 License](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 ![x86_64](https://img.shields.io/badge/arch-x86__64-green)
 ![Downloads](https://anaconda.org/bioconda/clovers/badges/downloads.svg)
-![Version](
-https://anaconda.org/bioconda/clovers/badges/version.svg)
+![Version](https://anaconda.org/bioconda/clovers/badges/version.svg)
 
-High-performance *ab initio* prokaryotic and phagic gene prediction and with CLOVERS !
+High-performance *ab initio* gene prediction for prokaryotes and bacteriophages with Clovers !
 
 ## Contents
 
@@ -35,7 +34,7 @@ High-performance *ab initio* prokaryotic and phagic gene prediction and with CLO
 
 ## Overview
 
-CLOVERS is a high-performance *ab initio* gene finder that revisits and reformulats geometric model-based paradigm pioneered by the ZCURVE family ([10.1093/nar/gkg254](https://doi.org/10.1093/nar/gkg254)) with a novel technical route. The tool delivers a state-of-the-art performance, enables the *de novo* discovery of overlapping genes, and runs fast with minimal memory.
+Clovers is a high-performance *ab initio* gene finder that revisits and reformulats the geometric model-based paradigm pioneered by the ZCURVE family ([10.1093/nar/gkg254](https://doi.org/10.1093/nar/gkg254)) with a novel technical route. The tool delivers a state-of-the-art performance, enables the *de novo* discovery of overlapping genes, and runs fast with minimal memory.
 
 ## Setup
 
@@ -46,20 +45,20 @@ conda install -c conda-forge -c bioconda clovers
 # or with micromamba/mamba
 ```
 
-> **Tip:** the Bioconda build targets baseline x86-64 (no AVX), so it also runs on pre-Haswell CPUs but is somewhat slower than the AVX precompiled binaries.
+> **Tip:** the Bioconda build targets baseline x86-64 (no AVX/FMA), so it also runs on pre-Haswell CPUs but is somewhat slower than the AVX/FMA precompiled binaries.
 
-Download the latest precompiled binary executable file (Linux/Windows/MacOS, 64-bit) from the [release page](https://tubic.tju.edu.cn/clovers/downloads), and decompress it to the directory of your choice.
+Or download the latest precompiled binary executable file (Linux/Windows/MacOS, 64-bit) from the [release page](https://tubic.tju.edu.cn/clovers/downloads), and decompress it to the directory of your choice.
 
 ```bash
-wget https://tubic.tju.edu.cn/clovers/static/pkg/clovers-1.2.3-linux64.tar.gz
-# wget https://tubic.tju.edu.cn/clovers/static/pkg/clovers-1.2.3-win64.zip
-# wget https://tubic.tju.edu.cn/clovers/static/pkg/clovers-1.2.3-macos64.tar.gz
-tar -xvf clovers-1.2.3-linux64.tar.gz
-# tar -xvf clovers-1.2.3-win64.zip
-# tar -xvf clovers-1.2.3-macos64.tar.gz
+wget https://tubic.tju.edu.cn/clovers/static/pkg/clovers-1.2.4-linux64.tar.gz
+# wget https://tubic.tju.edu.cn/clovers/static/pkg/clovers-1.2.4-win64.zip
+# wget https://tubic.tju.edu.cn/clovers/static/pkg/clovers-1.2.4-macos64.tar.gz
+tar -xvf clovers-1.2.4-linux64.tar.gz
+# tar -xvf clovers-1.2.4-win64.zip
+# tar -xvf clovers-1.2.4-macos64.tar.gz
 ```
 
-If there is no distribution suitable for your operating system, you can modify the code yourself and compile and install it.
+If there is no distribution suitable for your operating system, you can compile and install it from the source code (modify the code yourself if necessary).
 
 ```bash
 git clone https://github.com/zetong-zhang/clovers.git
@@ -72,9 +71,10 @@ make NATIVE=1 # use mingw32-make (MinGW) on Windows
 
 ### Configuration
 
-We recommend configure the environment variable `PATH` to include the directory of the executable binary file, such that you can run `clovers` directly in the terminal.
+We recommend configure the environment variable `PATH` to include the directory of the executable binary, such that you can run `clovers` directly in the terminal.
 
 ```bash
+# Linux
 echo 'export PATH=$PATH:/path/to/clovers' >> ~/.bashrc
 source ~/.bashrc
 ```
@@ -88,8 +88,8 @@ clovers.exe [OPTION...]
 #### General Options
 
 * `-h, --help`Print help menu and exit.
-* `-q, --quiet`Run quietly with no stderr output (note that fatal error messages will still be printed under quiet mode).
-* `-v, --version`Print version info and exit (useful when to quickly check whether it has been configured in the environment).
+* `-q, --quiet`Run quietly with no stderr output (fatal error messages will still be printed).
+* `-v, --version`Print version info and exit (useful when checking whether it has been configured properly).
 * `-T, --threads`
   Number of threads to use. Please set as a positive integer. (default: half)
 
@@ -99,7 +99,7 @@ clovers.exe [OPTION...]
 * `-o, --output`Specify output file or '-' as standard output (stdout).
 * `-f, --format`Select output format (gff, gbk, bed, gbk-full). (default: gff)
 
-  **Note:** The bed format follows BED6 convention: `chrom  chromStart  chromEnd  name  score  strand`, with 0-based half-open coordinates (`chromStart = start - 1`, `chromEnd = end`) and score scaled from the predicted probability (0-1000).
+  **Note:** The bed format follows BED6 convention: `chrom  chromStart  chromEnd  name  score  strand`, with 0-based half-open coordinates, and score scaled from the predicted probability (0-1000).
 * `-a, --faa`Write protein translations of genes to the selected file or '-' as stdout.
 * `-d, --fna`
   Write nucleotide sequences of genes to the selected file or '-' as stdout.
@@ -110,22 +110,20 @@ clovers.exe [OPTION...]
 
   **Note:** Auto-selection of codon table function can only determine whether TGA or TAG have been reprogrammed into sense codons.
 * `-l, --minlen`Specify the mininum length (nt) of ORFs. (default: 90)
-* `-c, --circ`Treat the default topology as circular. Note that the topology for each sequence can be set by the words "circular" or "linear" appear in the header line (FASTA/GenBank/EMBL), and this option will only take effect when the words "circular" or "linear" do not exist.
-* `-F, --frameshift`Enable conservative *ab initio* repair of one frameshift per predicted gene. A 5'-partial edge ORF can also be merged with a strong overlapping downstream call when one correction resolves them into a single CDS. An extra base is skipped when possible; a missing base is represented as `N` to restore the reading frame. Repaired records are explicitly marked in GFF/GenBank and FASTA headers. This mode is disabled by default.
-* `-p, --proc`Select prediction procedure (single or meta). In meta mode, ORFs are revised by TISA-CNN and scored with the built-in unified CDS-MLP; no genome‑specific model is built, to avoid false positives from contaminated sequences. Contig-edge ORFs down to 60 nt are kept in this mode.
+* `-c, --circ`Treat the default topology as circular. Note that the topology for each sequence can be set by the words "circular" or "linear" in the header line (FASTA/GenBank/EMBL), and this option will only take effect when the words do not exist.
+* `-F, --fs-fix`Enable conservative *ab initio* repair of one frameshift per predicted gene (experimental function).
+* `-p, --proc`Select prediction procedure (single or meta). In meta mode, contig-edge ORFs down to 60 nt are kept.
 * `-s, --thres`Specify putative gene probability score threshold. For chromosomes, the recommended setting is 0.5. For plasmids, viruses, and bacteriophages, the recommended setting is 0.4. (default: 0.5)
 * `-t, --train`
   Write (if none exists) or use the specified training file.
 
 #### TIS-Reviser Options
 
-
-* `-M, --model`Force the TIS reviser: `hmm` (TriTISA), `cnn` (TISA-CNN), or `none` (output the longest ORFs, most left 5'-end). Default: chosen by procedure and genome size — meta mode always uses TISA-CNN; single mode uses TISA-CNN for genomes up to 20 kb and TriTISA above 20 kb.
-* `--maxiter`Max iteration times for RBS revision (TriTISA only). (default: 20)
+* `-M, --model`Force the TIS reviser: `hmm` (TriTISA), `cnn` (TISA-CNN), or `none` (output the longest ORFs). Default: chosen by procedure and genome size — meta mode always uses TISA-CNN; single mode uses TISA-CNN for genomes up to 20 kb and TriTISA above 20 kb.
 * `-R,--rbs`
   Write (if none exists) or use the specified RBS model file (TriTISA only).
 
-#### GOP-Reporter options:
+#### GOL-Reporter options:
 
 * `-L, --min-olen`Specify the mininum overlapped length between two ORFs. (default: 120)
 * `-O, --overlap`Write overlapped genes to the selected file (GFF3 format).
@@ -137,7 +135,7 @@ clovers.exe [OPTION...]
 
 ```bash
 # Predict genes in a FASTA file and output to GFF3
-clovers -i example.fasta -o example.gff
+clovers -i input.fasta -o output.gff
 
 # Use auto-detection of translation table
 clovers -i input.fasta -o output.gff -g auto
@@ -155,12 +153,12 @@ clovers -i input.fasta -o output.gff -O overlap.gff -A overlap.faa -D overlap.fn
 clovers -i input.fasta -o output.gff -p meta
 
 # Generate training file and RBS model file
-clovers -i input.fasta -o output.gff -t training.dat -I rbs_model.bin
+clovers -i input.fasta -o output.gff -t training.bin -I rbsmodel.bin
 ```
 
 ## Input
 
-CLOVERS supports FASTA format input (stdin or file) or their compressed versions (gzip) with content like follow:
+Clovers supports FASTA format input (stdin or file) or their compressed versions (gzip) with content like follow:
 
 ```
 >NC_000913.3 circular
@@ -279,13 +277,13 @@ SQ
 The repository is laid out as follows (`.exe` extensions appear on Windows builds; files and directories marked `*` are generated):
 
 ```text
-CLOVERS/
+clovers/                      # (root)
 ├── Makefile                  # builds clovers(.exe) and scripts/labeler(.exe)
 │                             #   (mingw32-make on Windows)
 ├── include/                  # C++ headers shared by all binaries
-│   ├── Common.hpp            # core library: genome/ORF containers, Z-curve
-│   │                         #   encoding, heuristic models (MLP / PMM /
-│   │                         #   RBF-SVM wrappers), I/O utilities
+│   ├── Common.hpp            # core library: genome/gene classes, feature
+│   │                         # encoding, models (MLP / PMM / RBF-SVM wrappers), 
+│	│					      # I/O utilities
 │   ├── svm.hpp               # libsvm C interface (types, training, scoring)
 │   ├── cnn.hpp               # embedded TISA-CNN and unified CDS-MLP weights
 │   └── cxxopts.hpp           # vendored command-line option parser
@@ -302,13 +300,12 @@ CLOVERS/
 │   └── svm.cpp               # libsvm implementation used by the RBF-SVM model
 ├── scripts/                  # Python training / evaluation toolchain
 │   ├── labeler(.exe) *       # compiled Labeler binary (training-data generator)
-│   ├── 01.GC_Partition.py    # GC partitioning + TIS-CNN window dataset
-│   ├── 02.Build_Samples.py   # labeled CDS-model training samples
-│   ├── 03.Train_MLP.py       # trains the per-GC-bin heuristic MLP models
-│   ├── 04.Train_CNN.py       # trains the TISA-CNN start-site model
-│   ├── 05.Eval.py            # evaluates predicted vs. reference CDS features
-│   ├── 06.Test_Speed.py      # runtime benchmark of clovers vs. other tools
-│   ├── 07.Neg_Ctrl.py        # decoy (negative-control) genome generator
+│   ├── 01.GC_Partition.py    # GC partitioning for heuristic-model training
+│   ├── 02.Train.py           # trains the heuristic CDS models
+│   ├── 03.Eval.py            # evaluates predicted vs. reference CDS features
+│   ├── 04.Test_Speed.py      # runtime benchmark of clovers vs. other tools
+│   ├── 05.Test_Peak_Mem.py   # peak-memory benchmark of gene-finding tools
+│   ├── 06.Neg_Ctrl.py        # decoy (negative-control) genome generator
 │   ├── Zcurve.pyx            # Cython Z-curve encoder used by the scripts
 │   ├── setup.py              # builds the Zcurve extension in place
 │   ├── requirements.txt
@@ -339,10 +336,10 @@ The two executables are assembled by the root `Makefile` as:
 ## Contact
 
 - **Authors**: Zetong Zhang, Zhisong You, Yan Lin*, Feng Gao*
-- **Address**: No. 92 Weijin Road Nankai District, Tianjin, China, 300072
+- **Address**: No. 92 Weijin Road Nankai District, Tianjin 300072, China
 - **Emails**: ylin@tju.edu.cn | fgao@tju.edu.cn
 - **Telephone**: +86-22-27402697
 
 ## License
 
-CLOVERS is distributed under the GNU General Public License v3.0. See the [LICENSE](LICENSE) file for details.
+Clovers is distributed under the GNU General Public License v3.0. See the [LICENSE](LICENSE) file for details.

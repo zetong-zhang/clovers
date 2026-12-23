@@ -1988,9 +1988,6 @@ float svm_predict_score(const struct svm_model *model, const float *x, int dim) 
     return 1.0/(1.0 + std::exp(-sum));
 }
 
-static char *line = NULL;
-static int max_line_len;
-
 void svm_free_model_content(svm_model* model_ptr) noexcept
 {
 	if (model_ptr == NULL) return;

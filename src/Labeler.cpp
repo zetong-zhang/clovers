@@ -245,15 +245,6 @@ class Kmeans {
         return (float)unc/n;   /* fraction of unchanged labels (convergence ratio) */
     }
 
-    /* calculate sum of squared errors */
-    float SSE() {
-        float sum = 0.0F;
-        for (int i = 0; i < n; i ++) {
-            sum += dist_sq(i, labels[i]);
-        }
-        return sum;
-    }
-
     /* recompute each centroid as the weighted mean of its assigned samples */
     void update() {
         flt_arr old_c = c;
@@ -343,7 +334,7 @@ class Kmeans {
     int train(float gc_cont, int LONG) {
         init(gc_cont); seed(LONG);
         const bool guard = (gc_cont * 100.0F < 35.0F);
-        float best_SSE = INFINITY, best_den = -1.0F;
+        float best_den = -1.0F;
         flt_arr best_c;
         bool have_best = false;
 
@@ -356,7 +347,6 @@ class Kmeans {
                 if (drift_sq(prev_c) < DRIFT_EPS * DRIFT_EPS) break;
             }
 
-            float sse = SSE();
             /* reject degenerate runs that collapsed to a single cluster */
             int nonempty = 0, min_sz = n;
             int_arr sz(k, 0);
@@ -373,7 +363,6 @@ class Kmeans {
             if (take) best_den = den;
             if (take) {
                 have_best = true;
-                best_SSE = sse;
                 best_c = c;
             }
         }

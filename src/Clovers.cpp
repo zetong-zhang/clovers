@@ -12,12 +12,6 @@ char trans_tbl[] = {
     'V', 'V', 'V', 'V', 'A', 'A', 'A', 'A',
     'D', 'D', 'E', 'E', 'G', 'G', 'G', 'G'
 };
-/* decision parameters of the metagenomic route (compile-time constants) */
-constexpr float SENSITIVITY = 0.10F;    // CDS threshold relaxation
-constexpr float EDGE_EXTRA  = 0.15F;    // extra for contig-edge ORFs
-constexpr float EDGE_ANCHOR = 0.70F;    // TIS bar for moving an edge ORF start
-constexpr int   EARLY_EXIT_K     = 5;   // candidates scored per ORF up front
-constexpr float EARLY_EXIT_THETA = 0.60F;  // early-exit confidence bar
 /* ab initio frameshift rescue: minimum coding-score gain over the truncated ORF */
 constexpr float FS_SCORE_GAIN = 0.50F;
 constexpr float FS_WEAK_TIS     = 0.01F;
@@ -73,7 +67,7 @@ class Clovers {
         /* input/output parameters */
         options.add_options("Input/Output")
             ("i,input",    "Specify FASTA/Genbank/EMBL input file or their compressed versions (gzip). (default: stdin)",
-            cxxopts::value<str>()->default_value(""))
+            cxxopts::value<str>())
             
             ("o,output",   "Write results to the output file or '-' as stdout. (default: none)",
             cxxopts::value<str>())
@@ -97,7 +91,7 @@ class Clovers {
 
             ("c,circ",     "Treat default topology as circular.")
 
-            ("F,frameshift", "Enable conservative ab initio repair of one frameshift per predicted gene.")
+            ("F,fs-fix",   "Enable conservative ab initio repair of one frameshift per predicted gene.")
         
             ("p,proc",     "Select procedure (single or meta).",
             cxxopts::value<str>()->default_value("single"))
@@ -115,9 +109,6 @@ class Clovers {
                            "ORFs).  Default: chosen by procedure and genome "
                            "size.",
             cxxopts::value<str>())
-
-            ("maxiter",    "Max iteration times for gene start revision.",
-            cxxopts::value<uint32_t>()->default_value("20"))
             
             ("R,rbs",      "Write (if none exists) or use the RBS training file.",
             cxxopts::value<str>());
@@ -151,7 +142,7 @@ class Clovers {
                        "PROTEIN-CODING GENE RECOGNITION SYSTEM OF CLOVERS 1.2.4\n\n"
                        "Copyright:  (C) 2003-2026 TUBIC, Tianjin University    \n"
                        "Authors:    Zetong Z, You Z, Lin Y*, Gao F*            \n"
-                       "Date:       March 31, 2026                             \n"
+                       "Date:       December, 2026                             \n"
                        "Contact:    ylin@tju.edu.cn | fgao@tju.edu.cn          \n"
                        "- - - - - - - - - - - - - - - - - - - - - - - - - - - -\n"
                     << options.help() << "\nExample: " << options.program() << ' '
@@ -213,7 +204,7 @@ class Clovers {
     }
 
     /* Z-curve encode and run the GC-specific initial CDS model on a set */
-    void score_initial(bioinfo::orfs &set, bool verbose) {
+    Clovers &Init_Scores(bioinfo::orfs &set, bool verbose) {
         zcurve::encode(set);
         int gc_intv[N_MODELS] = {0};
         {
@@ -236,6 +227,7 @@ class Clovers {
             }
             offset += gc_intv[i];
         }
+        return *this;
     }
 
   public:
@@ -284,7 +276,7 @@ class Clovers {
     Clovers &Load_Genome() {
         bool circ = (bool) args.count("circ");
         Debug() << format_log("Default Topology:", circ ? "Circular" : "Linear");
-        str filename = args["input"].as<str>();
+        str filename = args.count("input") ? args["input"].as<str>() : "";
         if (filename.empty()) filename = "-";
         utils::read_source(filename, genome, circ);
         size_t size = 0, gc_count = 0;
@@ -302,8 +294,7 @@ class Clovers {
 
     /* Z-curve encode ORFs and score them with GC-specific MLP models. */
     Clovers &Init_Scores(bool debug=true) {
-        score_initial(orfs, debug);
-        return *this;
+        return Init_Scores(orfs, debug);
     }
 
     /* select translation table; patch start/stop codons and trans_tbl accordingly */
@@ -347,20 +338,16 @@ class Clovers {
             ARG_ERR;
         }
         Debug() << format_log("Mininum Gene Length:", Str(minlen) + " nt");
-        bool repair = args.count("frameshift");
+        bool repair = args.count("fs-fix");
         Debug() << format_log("Frameshift Repair:", repair ? "Enabled" : "Disabled");
         locate_orfs(STARTS, STOPS, minlen, proc == "Metagenome");
         Debug() << format_log("Number of Candidate ORFs:", Str(orfs.size()));
         return *this;
     }
 
-    /* Try one conservative frameshift rescue per already-called gene, including
-     * 5'-partial edge ORFs. Original and repaired variants are scored
-     * independently; the repaired variant replaces the original only when its
-     * coding evidence is clearly better or it absorbs an overlapping split
-     * fragment. */
+    /* Try one conservative frameshift rescue per already-called gene */
     Clovers &Frameshifts() {
-        if (!args.count("frameshift")) return *this;
+        if (!args.count("fs-fix")) return *this;
 
         bioinfo::orfs candidates;
         for (int i = 0; i < genes.size(); i ++) {
@@ -375,7 +362,7 @@ class Clovers {
         }
         if (candidates.size()) {
             candidates.init();
-            score_initial(candidates, false);
+            Init_Scores(candidates, false);
         }
 
         int repaired = 0;
@@ -447,9 +434,7 @@ class Clovers {
         return *this;
     }
 
-    /* revise ORF start sites with the selected TIS reviser: the
-     * -M/--model value when given, otherwise the preset for the procedure
-     * and genome size (meta, or single up to SMALL_GENOME -> cnn) */
+    /* revise ORF start sites with the selected TIS reviser */
     Clovers &Revise_Orfs() {
         str tis_model;
         if (args.count("model")) {
@@ -471,14 +456,13 @@ class Clovers {
                     ? "TriTISA" : "None (longest ORFs)");
         if (tis_model == "none") return *this;
         if (tis_model == "cnn") {
-            model::cnn cnn_model(orfs, EARLY_EXIT_K, EARLY_EXIT_THETA);
-            int n_revised = cnn_model.revise(EDGE_ANCHOR);
+            model::cnn cnn_model(orfs, 5, 0.60F);
+            int n_revised = cnn_model.revise(0.70F);
             Debug() << format_log("ORFs with Revised Start:", Str(n_revised));
             revised = true;
             return *this;
         }
         Debug() << format_log("Revising RBS Model:", "Round #0", true);
-        auto maxiter = args["maxiter"].as<uint32_t>();
         model::pmm model(orfs, table);
 
         str mfile;
@@ -489,7 +473,7 @@ class Clovers {
             int round = 0;
             if (seeds.size() >= 0) for (int order = 0; order <= 2; order ++) {  // Markov orders 0-2
                 model.reset(order);
-                for (int i = 0; i < maxiter; i ++) {
+                for (int i = 0; i < 20; i ++) {
                     Debug() << format_log("Revising RBS Model:", str("Round #")+Str(++round), true);
                     model.train(seeds, STARTS);
                     if (model.revise(seeds) > 0.99) break;
@@ -509,7 +493,7 @@ class Clovers {
             /* metagenomic route: unified CDS-MLP scoring */
             zcurve::encode(orfs);
             model::umlp umlp_model(orfs);
-            umlp_model.classify(SENSITIVITY, EDGE_EXTRA);
+            umlp_model.classify(0.10F, 0.15F);
         } else {
             if (revised) zcurve::encode(orfs.concat());
 

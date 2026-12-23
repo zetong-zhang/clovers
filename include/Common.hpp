@@ -5,7 +5,7 @@
  * @authors:  Zetong Z, You Z, Lin Y*, Gao F*
  * @version   1.2.4
  * @date      2026-05-01
- * @modified  2026-12-13
+ * @modified  2026-12-23
  * @license:  GNU-GPLv3
  */
 #pragma once
@@ -847,7 +847,7 @@ namespace bioinfo {
         }
         /* get positive genes */
         void yield(str proc, float thres, orfs &genes) {
-            for (int i = 0, j = 0; i < size(); i ++) {
+            for (int i = 0; i < size(); i ++) {
                 float score = arr[i].c_score; 
                 if (proc != "Metagenome") score = std::max(arr[i].i_score, score);
                 if ((arr[i].t_score = score) >= thres) 
@@ -1191,7 +1191,7 @@ namespace model {
 
                 const int stop = std::min((int)gene.starts.size(), max_cand);
                 for (int j = 0; j < stop; j ++) {
-                    float *wm = nullptr, *ip = nullptr;
+                    float *wm = nullptr;
                     if ((start = gene.starts[j]) < t_start) continue;
 
                     // pwm layout: [background | true starts | alternative starts]
@@ -1218,7 +1218,7 @@ namespace model {
             float C = bkg[0] + bkg[1] + bkg[2] + bkg[3];
             if (C > 0.0F) for (int i = 0; i < 4; i ++) bkg[i] /= C;
             
-            float t = bkg[0], c = bkg[1], a = bkg[2], g = bkg[3];
+            float t = bkg[0], a = bkg[2], g = bkg[3];
 
             float s = a*t*g;
             // support for standard

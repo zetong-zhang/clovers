@@ -15,7 +15,7 @@ from Bio.Seq import Seq
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-MIN_ORF_LEN = 90            # minimum ORF / decoy length (nt, incl. stop)
+MIN_ORF_LEN = 90            # minimum ORF/decoy length (nt, including stop)
 MIN_GAP_MARGIN = 20         # flanking margin kept around each decoy (nt)
 START_CODONS = ("ATG", "GTG", "TTG")
 START_CODON_WEIGHTS = (0.80, 0.15, 0.05)
