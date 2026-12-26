@@ -975,10 +975,11 @@ namespace zcurve {
             
         for (int i = 0; i < len; i ++) {
             int p = i % PHASE;
+            char base = orf[i];
 
-            counts[p][X] += Z_COORD[orf[i]][X];
-            counts[p][Y] += Z_COORD[orf[i]][Y];
-            counts[p][Z] += Z_COORD[orf[i]][Z];
+            counts[p][X] += Z_COORD[base][X];
+            counts[p][Y] += Z_COORD[base][Y];
+            counts[p][Z] += Z_COORD[base][Z];
         }
             
         for (int p = 0; p < PHASE; p ++, params += 3) {
@@ -995,10 +996,12 @@ namespace zcurve {
 
         for (int i = 0; i < len-1; i++) {
             int p = i % PHASE;
+            char base = orf[i];
+            char next = orf[i + 1];
             for (int b = 0; b < 4; b ++) {
-                counts[p][b][X] += ONE_HOT[orf[i]][b] * Z_COORD[orf[i + 1]][X];
-                counts[p][b][Y] += ONE_HOT[orf[i]][b] * Z_COORD[orf[i + 1]][Y];
-                counts[p][b][Z] += ONE_HOT[orf[i]][b] * Z_COORD[orf[i + 1]][Z];
+                counts[p][b][X] += ONE_HOT[base][b] * Z_COORD[next][X];
+                counts[p][b][Y] += ONE_HOT[base][b] * Z_COORD[next][Y];
+                counts[p][b][Z] += ONE_HOT[base][b] * Z_COORD[next][Z];
             }
         }
             
@@ -1017,14 +1020,17 @@ namespace zcurve {
 
         for (int i = 0; i < len-2; i ++) {
             int p = i % PHASE;
+            char base0 = orf[i];
+            char base1 = orf[i + 1];
+            char base2 = orf[i + 2];
             for (int s = 0; s < 4; s ++)
             for (int b = 0; b < 4; b ++) {
-                counts[p][s][b][X] += ONE_HOT[orf[i]][s] * ONE_HOT[orf[i + 1]][b] * 
-                                    Z_COORD[orf[i + 2]][X];
-                counts[p][s][b][Y] += ONE_HOT[orf[i]][s] * ONE_HOT[orf[i + 1]][b] * 
-                                    Z_COORD[orf[i + 2]][Y];
-                counts[p][s][b][Z] += ONE_HOT[orf[i]][s] * ONE_HOT[orf[i + 1]][b] * 
-                                    Z_COORD[orf[i + 2]][Z];
+                counts[p][s][b][X] += ONE_HOT[base0][s] * ONE_HOT[base1][b] *
+                                    Z_COORD[base2][X];
+                counts[p][s][b][Y] += ONE_HOT[base0][s] * ONE_HOT[base1][b] *
+                                    Z_COORD[base2][Y];
+                counts[p][s][b][Z] += ONE_HOT[base0][s] * ONE_HOT[base1][b] *
+                                    Z_COORD[base2][Z];
             }
         }
 
