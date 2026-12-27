@@ -772,11 +772,20 @@ namespace bioinfo {
             if (!repaired.empty()) return repaired;
             if (seq.empty()) {
                 str &chr = host->strands[strand];
-                if ((size_t) end <= host->len) seq = chr.substr((size_t) start, (size_t) (end-start));
-                // wrap around the origin of a circular scaffold
-                else {
-                    seq = chr.substr((size_t) start, host->len - (size_t) start);
-                    seq += chr.substr(0, (size_t) end - host->len);
+                if (!host->circ) {
+                    seq = chr.substr((size_t) start, (size_t) len);
+                } else if (host->len) {
+                    int genome_len = (int) host->len;
+                    int pos = start % genome_len;
+                    if (pos < 0) pos += genome_len;
+                    int remaining = len;
+                    seq.reserve((size_t) remaining);
+                    while (remaining > 0) {
+                        int take = std::min(remaining, genome_len - pos);
+                        seq.append(chr, (size_t) pos, (size_t) take);
+                        remaining -= take;
+                        pos = 0;
+                    }
                 }
             }
             return seq;
