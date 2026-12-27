@@ -14,7 +14,7 @@ char trans_tbl[] = {
 };
 /* ab initio frameshift rescue: minimum coding-score gain over the truncated ORF */
 constexpr float FS_SCORE_GAIN = 0.50F;
-constexpr float FS_WEAK_TIS     = 0.01F;
+constexpr float FS_WEAK_TIS   = 0.01F;
 /* single-genome size cutoff (bp) for the TIS reviser preset */
 constexpr size_t SMALL_GENOME = 20000;
 
@@ -138,15 +138,17 @@ class Clovers {
         }
 
         if (argc <= 1 || args.count("help")) {
+            str help = options.help();
+            help += "\nExample: " + options.program() +
+                    " -i example.fa -o example.gff -c -f gff                 \n";
             Debug() << "- - - - - - - - - - - - - - - - - - - - - - - - - - - -\n"
-                       "PROTEIN-CODING GENE RECOGNITION SYSTEM OF CLOVERS 1.2.4\n\n"
+                       "PROTEIN-CODING GENE RECOGNITION SYSTEM OF CLOVERS 1.2.5\n\n"
                        "Copyright:  (C) 2003-2026 TUBIC, Tianjin University    \n"
                        "Authors:    Zetong Z, You Z, Lin Y*, Gao F*            \n"
                        "Date:       December, 2026                             \n"
                        "Contact:    ylin@tju.edu.cn | fgao@tju.edu.cn          \n"
                        "- - - - - - - - - - - - - - - - - - - - - - - - - - - -\n"
-                    << options.help() << "\nExample: " << options.program() << ' '
-                    << "-i example.fa -o example.gff -c -f gff                 \n";
+                    << term::color_help(help);
             NON_ERR;
         } else if (args.count("version")) { std::cout << VERSION << "\n"; NON_ERR;
         } else if (args.count("quiet"))   { debug = &DEVNULL; };
@@ -207,15 +209,13 @@ class Clovers {
     Clovers &Init_Scores(bioinfo::orfs &set, bool verbose) {
         zcurve::encode(set);
         int gc_intv[N_MODELS] = {0};
-        {
-            float max_gc = 0.20;
-            for (int i = 0, j = 0; i < set.size(); i ++) {
-                if (set[i].gc_cont > max_gc && j < N_MODELS-1) {
-                    max_gc += 0.01;
-                    ++j;
-                }
-                gc_intv[j] ++;
-            }
+        for (int i = 0; i < set.size(); i ++) {
+            float gc = set[i].gc_cont;
+            int bin;
+            if (gc < 0.20F) bin = 0;
+            else if (gc >= 0.80F) bin = N_MODELS - 1;
+            else bin = (int) ((gc - 0.20F) * 100.0F) + 1;
+            gc_intv[bin] ++;
         }
         int offset = 0;
         if (verbose) Debug() << format_log("Initialization:", "0 %", true);
@@ -266,7 +266,16 @@ class Clovers {
         #endif
         if (extensions.empty()) extensions = "None";
 
-        proc = std::tolower(args["proc"].as<str>()[0])=='m' ? "Metagenome" : "Single";
+        str proc_arg = args["proc"].as<str>();
+        for (auto &ch : proc_arg)
+            ch = (char) std::tolower((unsigned char) ch);
+        if (proc_arg == "meta") proc = "Metagenome";
+        else if (proc_arg == "single") proc = "Single";
+        else {
+            std::cerr << "\nError: unknown procedure '" << proc_arg
+                      << "' (expected single or meta).\n";
+            ARG_ERR;
+        }
 
         Debug() << format_log("Extensions Enabled:", extensions)
                 << format_log("Procedure:", proc);
@@ -389,14 +398,25 @@ class Clovers {
                     break;
                 }
                 int split_fragment = -1;
-                if (original.edge_type == 5) {
-                    /* A partial 5' ORF and a strong ORF starting inside it are
-                     * often two calls for one frameshifted CDS. */
+                /* A truncated 5' ORF and a strong ORF starting inside it are
+                 * often two calls for one frameshifted CDS. In a linear scan,
+                 * an ORF starting within MIN_LEN of the contig edge inherits
+                 * the 5' seed marker; circular scans have no such edge, so
+                 * mirror that boundary rule without merging ordinary
+                 * four-base stop/start junctions. */
+                bool allow_split = original.edge_type == 5
+                    || (original.host->circ && original.start < (int) MIN_LEN);
+                if (allow_split) {
                     for (int k = 0; k < genes.size(); k ++) {
                         const bioinfo::orf &neighbor = genes[k];
-                        if (!keep[k] || k == j || neighbor.host != original.host
+                        bool meaningful_overlap = original.edge_type == 5
+                            || (neighbor.start > original.start
+                                && neighbor.start + 4 < original.end);
+                        if (!keep[k] || k == j
+                            || neighbor.host != original.host
                             || neighbor.strand != original.strand
                             || neighbor.edge_type != 0
+                            || !meaningful_overlap
                             || neighbor.start >= original.end
                             || std::abs(candidate.end - neighbor.end) > MIN_LEN
                             || neighbor.i_score < 0.5F) continue;
@@ -410,9 +430,13 @@ class Clovers {
                     absorbed >= 0 && original.r_score >= 0.7F
                     && candidate.i_score + 0.10F >= original.i_score;
                 bool overlapping_fragment = split_fragment >= 0;
+                /* Overlap adds direct evidence, so a split rescue can use a
+                 * lower stand-alone coding threshold than other repairs. */
+                float min_score = overlapping_fragment
+                    ? std::max(0.5F, args["thres"].as<float>())
+                    : std::max(0.7F, args["thres"].as<float>());
                 if ((score_rescue || absorbed_fragment || overlapping_fragment)
-                    && candidate.i_score >= std::max(0.7F,
-                       args["thres"].as<float>())) {
+                    && candidate.i_score >= min_score) {
                     bioinfo::orf &frozen = original;
                     candidate.c_score = frozen.c_score;
                     candidate.t_score = frozen.t_score;
@@ -439,7 +463,8 @@ class Clovers {
         str tis_model;
         if (args.count("model")) {
             tis_model = args["model"].as<str>();
-            for (auto &ch : tis_model) ch = std::tolower(ch);
+            for (auto &ch : tis_model)
+                ch = (char) std::tolower((unsigned char) ch);
             if (tis_model != "hmm" && tis_model != "cnn"
                     && tis_model != "none") {
                 std::cerr << "\nError: unknown TIS model '" << tis_model
@@ -470,8 +495,12 @@ class Clovers {
         if (utils::file_exists(mfile)) model.load(mfile);
         else {
             int_arr seeds = orfs.filter(300, 0.5, true);
+            if (seeds.empty()) {
+                Debug() << format_log("RBS Revision:", "skipped (no seeds)");
+                return *this;
+            }
             int round = 0;
-            if (seeds.size() >= 0) for (int order = 0; order <= 2; order ++) {  // Markov orders 0-2
+            for (int order = 0; order <= 2; order ++) {  // Markov orders 0-2
                 model.reset(order);
                 for (int i = 0; i < 20; i ++) {
                     Debug() << format_log("Revising RBS Model:", str("Round #")+Str(++round), true);

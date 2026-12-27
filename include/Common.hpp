@@ -3,9 +3,9 @@
  * 
  * @copyright (C)2026 TUBIC, Tianjin University
  * @authors:  Zetong Z, You Z, Lin Y*, Gao F*
- * @version   1.2.4
+ * @version   1.2.5
  * @date      2026-05-01
- * @modified  2026-12-23
+ * @modified  2026-12-27
  * @license:  GNU-GPLv3
  */
 #pragma once
@@ -23,11 +23,26 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cctype>
+#include <functional>
 #include <sstream>
 #include <iomanip>
+#include <unordered_map>
 #include <unordered_set>
 #include <iterator>
 #include <numeric>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <io.h>
+#include <windows.h>
+#ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+#define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+#endif
+#else
+#include <unistd.h>
+#endif
 /* Third-party Libraries */
 #include "cxxopts.hpp"
 #include "svm.hpp"
@@ -54,7 +69,7 @@ static_assert(sizeof(float) == 4, "embedded MLP weights require 32-bit float");
 /* to_string */
 #define Str std::to_string
 /* software version */
-#define VERSION "CLOVERS_v1.2.4"
+#define VERSION "CLOVERS_v1.2.5"
 /* no throw memory error new */
 #define NEW new (std::nothrow)
 /* The buffer size for file reading. */
@@ -94,6 +109,77 @@ typedef SYSTEM_CLOCK time_point _time_t;
 inline std::ostream* debug = &std::cerr;
 inline std::ofstream DEVNULL;
 inline std::ostream& Debug() { return *debug; }
+
+/* ANSI terminal styling; enabled only for interactive diagnostic output */
+namespace term {
+    inline bool use_color() {
+        if (debug != &std::cerr || std::getenv("NO_COLOR") != nullptr)
+            return false;
+        const char *force = std::getenv("FORCE_COLOR");
+        if (force != nullptr && force[0] != '\0' && std::strcmp(force, "0") != 0)
+            return true;
+        const char *term = std::getenv("TERM");
+        if (term != nullptr && std::strcmp(term, "dumb") == 0)
+            return false;
+    #if defined(_WIN32)
+        if (_isatty(_fileno(stderr)) == 0) return false;
+        HANDLE handle = GetStdHandle(STD_ERROR_HANDLE);
+        DWORD mode = 0;
+        if (handle == INVALID_HANDLE_VALUE || !GetConsoleMode(handle, &mode))
+            return false;
+        return (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) ||
+               SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    #else
+        return isatty(STDERR_FILENO) != 0;
+    #endif
+    }
+
+    inline str paint(const str &text, const char *style) {
+        return str(style) + text + "\x1b[0m";
+    }
+
+    /* color short/long options, argument names and section headings */
+    inline str color_help(const str &plain) {
+        if (!use_color()) return plain;
+        std::istringstream input(plain);
+        std::ostringstream output;
+        str line;
+        while (std::getline(input, line)) {
+            size_t first = line.find_first_not_of(' ');
+            if (first <= 1 && !line.empty() && line.back() == ':') {
+                output << paint(line, "\x1b[1m\x1b[32m") << '\n';
+                continue;
+            }
+            for (size_t i = 0; i < line.size();) {
+                bool boundary = i == 0 || std::isspace((unsigned char) line[i - 1])
+                    || line[i - 1] == ',' || line[i - 1] == '(';
+                if (boundary && i + 1 < line.size() && line[i] == '-' &&
+                    line[i + 1] == '-') {
+                    size_t end = i + 2;
+                    while (end < line.size() &&
+                           (std::isalnum((unsigned char) line[end]) ||
+                            line[end] == '-' || line[end] == '_')) end ++;
+                    output << paint(line.substr(i, end - i), "\x1b[36m");
+                    i = end;
+                } else if (boundary && i + 1 < line.size() && line[i] == '-' &&
+                           std::isalpha((unsigned char) line[i + 1])) {
+                    output << paint(line.substr(i, 2), "\x1b[33m");
+                    i += 2;
+                } else if (line.compare(i, 3, "arg") == 0 &&
+                           (i == 0 || !std::isalnum((unsigned char) line[i - 1])) &&
+                           (i + 3 == line.size() ||
+                            !std::isalnum((unsigned char) line[i + 3]))) {
+                    output << paint("arg", "\x1b[1m\x1b[35m");
+                    i += 3;
+                } else {
+                    output << line[i ++];
+                }
+            }
+            output << '\n';
+        }
+        return output.str();
+    }
+}
 
 /* translation table */
 extern char trans_tbl[64];
@@ -359,8 +445,10 @@ namespace bioinfo {
             strands[1].resize(len);
             // build the reverse complement strand and count G+C
             for (size_t i = 0; i < len; i ++) {
-                int c = BASE2ADDR[strands[0][i]];
-                strands[1][i] = COMP[strands[0][len-i-1]];
+                unsigned char base = (unsigned char) strands[0][i];
+                unsigned char comp = (unsigned char) strands[0][len-i-1];
+                int c = BASE2ADDR[base];
+                strands[1][i] = COMP[comp];
                 gc_count += (c == 1 || c == 3);
             }
         }
@@ -372,7 +460,7 @@ namespace bioinfo {
         }
         /* convert base to offset address */
         int addr(int idx, char strand) {
-            return BASE2ADDR[at(idx, strand)];
+            return BASE2ADDR[(unsigned char) at(idx, strand)];
         }
         /* convert kmer to a continuous integer encoding */
         int addr(int idx, char strand, int order) {
@@ -380,7 +468,7 @@ namespace bioinfo {
             if (order == 0) return addr(idx, strand);
             int addr = 0;
             for (int d = order; d >= 0; d --) {
-                int a = BASE2ADDR[at(idx+d, strand)];
+                int a = BASE2ADDR[(unsigned char) at(idx+d, strand)];
                 if (a < 0) return -1;
                 addr += digits[order-d] * a;
             }
@@ -389,9 +477,9 @@ namespace bioinfo {
         /* determine whether the triplet at this position belongs to a set of codons */
         int codon_type(size_t idx, char strand, str_arr &codons) {
             char codon[3] = { 
-                BASE2ADDR[at(idx + 0, strand)], 
-                BASE2ADDR[at(idx + 1, strand)], 
-                BASE2ADDR[at(idx + 2, strand)]
+                BASE2ADDR[(unsigned char) at(idx + 0, strand)],
+                BASE2ADDR[(unsigned char) at(idx + 1, strand)],
+                BASE2ADDR[(unsigned char) at(idx + 2, strand)]
             };
             for (int i = 0; i < codons.size(); i ++) {
                 if (!std::memcmp(codon, codons[i], 3)) return i;
@@ -464,16 +552,37 @@ namespace bioinfo {
         }
         /* overlapped length between two ORFs */
         int operator-(orf &other) {
-            if (other.host == this->host) {
-                int t_rst = rstart, t_rnd = rend;
-                int o_rst = other.rstart, o_rnd = other.rend;
-                // unwrap coordinates that cross the origin of a circular scaffold
-                if (t_rst > t_rnd) t_rst -= (int) host->len;
-                if (o_rst > o_rnd) o_rst -= (int) host->len;
-                if (t_rnd > o_rst && o_rnd > t_rst) 
-                    return std::min(t_rnd, o_rnd) - std::max(t_rst, o_rst);
+            if (other.host != host) return 0;
+            if (!host->circ) {
+                int lo = std::max(rstart, other.rstart);
+                int hi = std::min(rend, other.rend);
+                return hi < lo ? 0 : hi - lo + 1;
             }
-            return 0;
+
+            int genome_len = (int) host->len;
+            auto interval = [genome_len](const orf &item) {
+                int span = item.end - item.start;
+                int s = item.start % genome_len;
+                if (s < 0) s += genome_len;
+                if (item.strand) {
+                    s = (genome_len - s - span) % genome_len;
+                    if (s < 0) s += genome_len;
+                }
+                return std::pair<int,int>{s, span};
+            };
+            auto a = interval(*this);
+            auto b = interval(other);
+            if (a.second >= genome_len || b.second >= genome_len)
+                return std::min(a.second, b.second);
+
+            int overlap = 0;
+            for (int shift : {-genome_len, 0, genome_len}) {
+                int lo = std::max(a.first, b.first + shift);
+                int hi = std::min(a.first + a.second,
+                                  b.first + b.second + shift);
+                if (hi > lo) overlap += hi - lo;
+            }
+            return std::min(overlap, std::min(a.second, b.second));
         }
         /* set alternative start as true start */
         int set_start(int idx) {
@@ -614,13 +723,21 @@ namespace bioinfo {
         }
         /* freeze 1-based relative coordinates, unwrapping origin-spanning ORFs */
         orf &froze() {
-            rstart = strand ? host->len - end : start;
-            rend = strand ? host->len - start : end;
             if (host->circ) {
-                rstart += host->len * (rstart < 0);
-                rend -= host->len * (rend > host->len);
+                int genome_len = (int) host->len;
+                int s = start % genome_len;
+                int e = s + (end - start);
+                if (strand) {
+                    rstart = genome_len - (e - 1) % genome_len;
+                    rend = genome_len - s;
+                } else {
+                    rstart = s + 1;
+                    rend = (e - 1) % genome_len + 1;
+                }
+            } else {
+                rstart = strand ? host->len - end + 1 : start + 1;
+                rend = strand ? host->len - start : end;
             }
-            rstart ++;
             return *this;
         }
         /* convert to FASTA header */
@@ -676,31 +793,27 @@ namespace bioinfo {
                     spans.emplace_back(s + 1, e);
                 }
             };
+            auto add_span = [&](int s, int length) {
+                if (length <= 0) return;
+                if (!host->circ) {
+                    add(s, s + length);
+                    return;
+                }
+                int genome_len = (int) host->len;
+                s = (int) (((long long) s % genome_len + genome_len) % genome_len);
+                length = std::min(length, genome_len);
+                while (length > 0) {
+                    int take = std::min(length, genome_len - s);
+                    add(s, s + take);
+                    s = 0;
+                    length -= take;
+                }
+            };
             if (cds_spans.empty()) {
-                int s = start, e = end;
-                if (host->circ) {
-                    s = (int) (((long long) s % (long long) host->len + host->len)
-                               % host->len);
-                    e = s + len;
-                }
-                if (e <= (int) host->len) add(s, e);
-                else {
-                    add(s, (int) host->len);
-                    add(0, e - (int) host->len);
-                }
+                add_span(start, len);
             } else {
                 for (auto &span : cds_spans) {
-                    int s = span.first, e = span.second;
-                    if (host->circ) {
-                        s = (int) (((long long) s % (long long) host->len + host->len)
-                                   % host->len);
-                        e = s + (span.second - span.first);
-                    }
-                    if (e <= (int) host->len) add(s, e);
-                    else {
-                        add(s, (int) host->len);
-                        add(0, e - (int) host->len);
-                    }
+                    add_span(span.first, span.second - span.first);
                 }
             }
             std::sort(spans.begin(), spans.end());
@@ -724,8 +837,10 @@ namespace bioinfo {
         str to_gff() {
             str type = (i_score >= 0 ? "CDS" : "ORF");
             std::ostringstream oss;
-            auto spans = display_spans();
             str extra = frameshift_attributes();
+            auto spans = fs_kind
+                ? display_spans()
+                : std::vector<std::pair<int,int>>{{rstart, rend}};
             for (size_t i = 0; i < spans.size(); i ++) {
                 if (i) oss << '\n';
                 oss << host->name << '\t' << VERSION << '\t' << type << '\t'
@@ -759,6 +874,10 @@ namespace bioinfo {
             if (strand) oss << "complement(";
             if (fs_kind) {
                 auto spans = display_spans();
+                if (host->circ && spans.size() > 1 &&
+                    spans.front().first == 1 &&
+                    spans.back().second == (int) host->len)
+                    std::reverse(spans.begin(), spans.end());
                 oss << "join(";
                 for (size_t i = 0; i < spans.size(); i ++) {
                     if (i) oss << ',';
@@ -854,8 +973,8 @@ namespace bioinfo {
                     genes.arr.push_back(arr[i].froze());
             }
             std::sort(genes.arr.begin(), genes.arr.end(), [](orf& a, orf& b) {
-                if (a.host < b.host) return true;
-                else if (a.host > b.host) return false;
+                if (a.host != b.host)
+                    return std::less<scaffold *>()(a.host, b.host);
                 else return a.rend < b.rend;
             });
             for (int i = 0; i < genes.size(); i ++) genes[i].idx = i;
@@ -871,12 +990,11 @@ namespace bioinfo {
          * length of contig-edge (partial) ORFs to 60 nt */
         void locate_orfs(scaffold &seq, str_arr &start_types, str_arr &stop_types,
                          size_t minlen, bool meta_edges = false) {
-            std::vector<orf> cache;
             for (int strand = 0; strand < 2; strand ++) {
-                size_t count = 0;
+                size_t strand_begin = arr.size();
                 for (int phase = 0; phase < 3; phase ++) {
                     int_arr starts; int_arr types;
-                    size_t pcount = 0, send = seq.len;
+                    size_t send = seq.len;
                     // circular: scan twice around to catch origin-spanning ORFs
                     if (seq.circ) send += seq.len;
                     else {
@@ -902,17 +1020,11 @@ namespace bioinfo {
                             bool partial5 = (!arr.back().types.empty() && arr.back().types[0] == 5);
                             int ml = (meta_edges && partial5) ? 60 : (int) minlen;
                             if (arr.back().len < ml || arr.back().len > 50000) arr.pop_back();
-                            else { arr.back().init(); pcount ++; }
+                            else arr.back().init();
                             starts.clear(); types.clear();
                         }
                     }
-                    if (seq.circ) {
-                        if (pcount > 0) {
-                            orf &back = arr.back();
-                            if ((size_t) back.end > seq.len) cache.push_back(back);
-                        }
-                        count += pcount;
-                    } else if (starts.size()) {
+                    if (!seq.circ && starts.size()) {
                         arr.emplace_back(&seq, std::move(starts), std::move(types), (int) seq.len, strand, minlen);
                         arr.back().family = next_family ++;
                         int ml = meta_edges ? 60 : (int) minlen;  // stop-less tail ORF
@@ -921,15 +1033,73 @@ namespace bioinfo {
                     }
                 }
                 
-                // remove duplicate ORFs found twice around a circular scaffold
-                if (seq.circ) for (const auto& cached : cache) {
-                    for (int i = (int) (size()-count); i < (int) size(); i ++) {
-                        if (cached.end == (*this)[i].end + (int) seq.len) {
-                            arr.erase(arr.begin() + i);
-                            --count;
-                            break;
+                // Remove exact duplicate ORFs on each circular strand using
+                // their normalized genomic start and span.
+                if (seq.circ) {
+                    std::unordered_set<unsigned long long> seen;
+                    size_t write = strand_begin;
+                    for (size_t i = strand_begin; i < arr.size(); i ++) {
+                        int s = arr[i].start % (int) seq.len;
+                        if (s < 0) s += (int) seq.len;
+                        unsigned long long key =
+                            ((unsigned long long) (unsigned int) s << 32) |
+                            (unsigned int) (arr[i].end - arr[i].start);
+                        if (seen.insert(key).second) {
+                            if (write != i) arr[write] = std::move(arr[i]);
+                            write ++;
                         }
                     }
+                    arr.resize(write);
+
+                    /* Starting the circular scan at the origin can emit one
+                     * inter-stop interval first as a short ORF and later as
+                     * its origin-spanning form. Keep the longest candidate
+                     * for each terminal stop and remap alternate starts into
+                     * its unwrapped coordinate cycle. */
+                    std::unordered_map<int, size_t> longest;
+                    std::vector<char> keep(arr.size() - strand_begin, 1);
+                    auto span = [](const orf &item) {
+                        return item.starts.empty()
+                            ? item.len
+                            : item.end - item.starts.front();
+                    };
+                    auto merge_starts = [](orf &keep_orf, const orf &drop) {
+                        for (size_t j = 0; j < drop.starts.size(); j ++) {
+                            int mapped = keep_orf.end
+                                - (drop.end - drop.starts[j]);
+                            if (std::find(keep_orf.starts.begin(),
+                                          keep_orf.starts.end(),
+                                          mapped) != keep_orf.starts.end())
+                                continue;
+                            keep_orf.starts.push_back(mapped);
+                            if (j < drop.types.size())
+                                keep_orf.types.push_back(drop.types[j]);
+                        }
+                    };
+                    for (size_t i = strand_begin; i < arr.size(); i ++) {
+                        int terminal = arr[i].end % (int) seq.len;
+                        auto it = longest.find(terminal);
+                        if (it == longest.end()) {
+                            longest.emplace(terminal, i);
+                            continue;
+                        }
+                        size_t best = it->second;
+                        if (span(arr[i]) > span(arr[best])) {
+                            merge_starts(arr[i], arr[best]);
+                            keep[best - strand_begin] = 0;
+                            it->second = i;
+                        } else {
+                            merge_starts(arr[best], arr[i]);
+                            keep[i - strand_begin] = 0;
+                        }
+                    }
+                    write = strand_begin;
+                    for (size_t i = strand_begin; i < arr.size(); i ++) {
+                        if (!keep[i - strand_begin]) continue;
+                        if (write != i) arr[write] = std::move(arr[i]);
+                        write ++;
+                    }
+                    arr.resize(write);
                 }
             }
         }
@@ -1357,7 +1527,7 @@ namespace model {
             false     /* probability  */
         };
         svm_model *model;    // svm model
-        svm_problem prob;    // svm problem
+        svm_problem prob{};  // svm problem
 
         bioinfo::orfs &orfs; // total orfs
 
@@ -1376,7 +1546,7 @@ namespace model {
         }
 
       public:
-        svm(bioinfo::orfs &orfs): orfs(orfs), model(nullptr) {
+        svm(bioinfo::orfs &orfs): model(nullptr), orfs(orfs) {
             data.reserve(orfs.size()*DIM_A);
             mins.resize(DIM_A), maxs.resize(DIM_A);
 
@@ -1391,7 +1561,11 @@ namespace model {
             std::fill(mins.begin(), mins.end(), 1.0F);
             std::fill(maxs.begin(), maxs.end(), 0.0F);
 
-            if (model) svm_free_model_content(model);
+            if (model) {
+                svm_free_model_content(model);
+                std::free(model);
+                model = nullptr;
+            }
 
             int_arr X;
             for (int i = 0; i < orfs.size(); i ++) {
@@ -1405,6 +1579,10 @@ namespace model {
             /* construct svm problem */
             prob.l = (int) X.size();
             prob.x = NEW float*[prob.l];
+            if (prob.l && prob.x == nullptr) {
+                std::cerr << MEM_ERR_INFO;
+                MEM_ERR;
+            }
             prob.y = y.data();
 
             data.resize(prob.l*DIM_A);
@@ -1425,7 +1603,18 @@ namespace model {
 
         /* train svm model */
         svm &train() {
-            if (prob.l == 0) return *this;
+            int positive = 0, negative = 0;
+            for (float label : y) {
+                positive += label > 0;
+                negative += label < 0;
+            }
+            if (prob.l == 0 || positive == 0 || negative == 0) {
+                delete[] prob.x;
+                prob.x = nullptr;
+                prob.l = 0;
+                Debug() << "Warning: skipping RBF-SVM training (samples not enough)\n";
+                return *this;
+            }
             
             /* calculate gamma */
             const int total = prob.l * DIM_A;
@@ -1531,7 +1720,7 @@ namespace model {
                 std::cerr << "\nError: failed to open " << file << '\n';
                 IOP_ERR;
             }
-            model = NEW svm_model();  // value-initialized: all fields zeroed
+            model = (svm_model *) std::calloc(1, sizeof(svm_model));
             if (model == nullptr) {
                 std::cerr << MEM_ERR_INFO;
                 MEM_ERR;
@@ -1580,7 +1769,12 @@ namespace model {
                 IOP_ERR;
             }
         }
-        ~svm() { svm_free_model_content(model); }
+        ~svm() {
+            if (model) {
+                svm_free_model_content(model);
+                std::free(model);
+            }
+        }
     };
     /* weight-block geometry helpers. */
     constexpr int tis_l3(int wc) noexcept {

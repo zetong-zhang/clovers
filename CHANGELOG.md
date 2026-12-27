@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.2.5] - 2026-12-27
+
+### Changed
+
+- Improved Z-curve encoding performance by caching bases in the hot transforms.
+- Added terminal-aware colored help output for short options, long options, arguments, and section headings.
+
+### Fixed
+
+- Fixed RBF-SVM training logic.
+- Frameshift repair now handles origin-adjacent split ORFs consistently in circular mode.
+- Fixed circular ORF deduplication, coordinate normalization, GenBank segment ordering, and origin-boundary overlap detection.
+- Prevented out-of-range GFF spans for circular ORFs crossing more than one genome length.
+- Fixed undefined behavior from signed-character indexing and direct scaffold-pointer comparisons.
+- TriTISA start revision now skips safely when no training seeds are available.
+- Invalid `--proc` values are now rejected as argument errors.
+
 ## [1.2.4] - 2026-12-23
 
 ### Added
