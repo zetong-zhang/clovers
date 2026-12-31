@@ -17,6 +17,8 @@ constexpr float FS_SCORE_GAIN = 0.50F;
 constexpr float FS_WEAK_TIS   = 0.01F;
 /* single-genome size cutoff (bp) for the TIS reviser preset */
 constexpr size_t SMALL_GENOME = 20000;
+/* fragmented-assembly N50 cutoff (bp) for automatic meta selection */
+constexpr size_t FRAGMENTED_N50 = 20000;
 
 /* codons below are 2-bit encoded as T=0, C=1, A=2, G=3 */
 /* start codons */
@@ -93,8 +95,9 @@ class Clovers {
 
             ("F,fs-fix",   "Enable conservative ab initio repair of one frameshift per predicted gene.")
         
-            ("p,proc",     "Select procedure (single or meta).",
-            cxxopts::value<str>()->default_value("single"))
+            ("p,proc",     "Select procedure (single, meta, or auto). "
+                           "Default: auto by assembly fragmentation.",
+            cxxopts::value<str>())
 
             ("s,thres",    "Specify putative gene score threshold.",
             cxxopts::value<float>()->default_value("0.5"))
@@ -142,7 +145,7 @@ class Clovers {
             help += "\nExample: " + options.program() +
                     " -i example.fa -o example.gff -c -f gff                 \n";
             Debug() << "- - - - - - - - - - - - - - - - - - - - - - - - - - - -\n"
-                       "PROTEIN-CODING GENE RECOGNITION SYSTEM OF CLOVERS 1.2.5\n\n"
+                       "PROTEIN-CODING GENE RECOGNITION SYSTEM OF CLOVERS 1.2.6\n\n"
                        "Copyright:  (C) 2003-2026 TUBIC, Tianjin University    \n"
                        "Authors:    Zetong Z, You Z, Lin Y*, Gao F*            \n"
                        "Date:       December, 2026                             \n"
@@ -163,7 +166,7 @@ class Clovers {
         for (auto &seq : genome) {
             if (seq.len >= minlen) {
                 orfs.locate_orfs(seq, starts, stops, minlen, meta_edges);
-                if (orfs.size() > 1000000) {  // guard against pathological inputs
+                if (proc != "Metagenome" && orfs.size() > 1000000) {
                     std::cerr << "\nError: too many candidate ORFs ( > 1000000)\n";
                     SUB_ERR;
                 }
@@ -202,7 +205,26 @@ class Clovers {
                 max_score = score;
             }
         }
+
         return best_table;
+    }
+
+    /* assembly N50 used only when the procedure is selected automatically */
+    size_t assembly_n50() const {
+        std::vector<size_t> lengths;
+        lengths.reserve(genome.size());
+        size_t total = 0;
+        for (const auto &seq : genome) {
+            lengths.push_back(seq.len);
+            total += seq.len;
+        }
+        std::sort(lengths.begin(), lengths.end(), std::greater<size_t>());
+        size_t cumulative = 0;
+        for (size_t length : lengths) {
+            cumulative += length;
+            if (cumulative >= total - cumulative) return length;
+        }
+        return 0;
     }
 
     /* Z-curve encode and run the GC-specific initial CDS model on a set */
@@ -266,19 +288,24 @@ class Clovers {
         #endif
         if (extensions.empty()) extensions = "None";
 
-        str proc_arg = args["proc"].as<str>();
-        for (auto &ch : proc_arg)
-            ch = (char) std::tolower((unsigned char) ch);
-        if (proc_arg == "meta") proc = "Metagenome";
-        else if (proc_arg == "single") proc = "Single";
-        else {
-            std::cerr << "\nError: unknown procedure '" << proc_arg
-                      << "' (expected single or meta).\n";
-            ARG_ERR;
+        if (args.count("proc")) {
+            str proc_arg = args["proc"].as<str>();
+            for (auto &ch : proc_arg)
+                ch = (char) std::tolower((unsigned char) ch);
+            if (proc_arg == "meta") proc = "Metagenome";
+            else if (proc_arg == "single") proc = "Single";
+            else if (proc_arg == "auto") proc = "Auto";
+            else {
+                std::cerr << "\nError: unknown procedure '" << proc_arg
+                          << "' (expected single, meta, or auto).\n";
+                ARG_ERR;
+            }
+        } else {
+            proc = "Auto";
         }
 
-        Debug() << format_log("Extensions Enabled:", extensions)
-                << format_log("Procedure:", proc);
+        Debug() << format_log("Extensions Enabled:", extensions);
+        if (proc != "Auto") Debug() << format_log("Procedure:", proc);
     }
 
     /* read genome from input and compute overall GC content */
@@ -298,6 +325,16 @@ class Clovers {
         Debug() << format_log("Number of Scaffolds:", Str(genome.size()))
                 << format_log("Genome Size:", Str(size) + " bp")
                 << "GC Content:" << std::setw(36) << std::fixed << std::setprecision(2) << gc_cont << " %\n";
+        if (proc == "Auto") {
+            if (genome.size() == 1) {
+                proc = "Single";
+            } else {
+                size_t n50 = assembly_n50();
+                Debug() << format_log("Scaffold N50:", Str(n50) + " bp");
+                proc = n50 < FRAGMENTED_N50 ? "Metagenome" : "Single";
+            }
+            Debug() << format_log("Procedure:", proc);
+        }
         return *this;
     }
 
@@ -481,7 +518,8 @@ class Clovers {
                     ? "TriTISA" : "None (longest ORFs)");
         if (tis_model == "none") return *this;
         if (tis_model == "cnn") {
-            model::cnn cnn_model(orfs, 5, 0.60F);
+            model::cnn cnn_model(
+                orfs, 5, 0.60F, genome_size < SMALL_GENOME);
             int n_revised = cnn_model.revise(0.70F);
             Debug() << format_log("ORFs with Revised Start:", Str(n_revised));
             revised = true;

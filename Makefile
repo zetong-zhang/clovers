@@ -2,7 +2,7 @@
 #
 # Build:    make
 #           make OPENMP=0            no OpenMP (no libgomp/libomp needed)
-#           make NATIVE=1            AVX/FMA/AVX2 (pre-Haswell CPUs crash)
+#           make NATIVE=1            native CPU build (AVX/FMA/AVX2 on x86; native ISA on AArch64)
 #           make STATIC=1            static binary
 #           make WEB=1               enable the web-service build features
 # Install:  make install PREFIX=/usr
@@ -28,10 +28,16 @@ CPPFLAGS += -DZLIB
 
 WEB    ?= 0
 OPENMP ?= 1
-STATIC ?= 0
 NATIVE ?= 0
 OPENMP_FLAGS ?= -fopenmp
 OPENMP_LIBS  ?= -fopenmp
+
+ifeq ($(OS),Windows_NT)
+    # MinGW needs the C++/gomp runtimes bundled.
+    STATIC ?= 1
+else
+    STATIC ?= 0
+endif
 
 ifeq ($(WEB),1)
     CPPFLAGS += -DWEB
@@ -43,17 +49,35 @@ ifeq ($(OPENMP),1)
 endif
 
 ifeq ($(NATIVE),1)
-    CXXFLAGS += -mavx -mfma -mavx2
+    TARGET_ARCH := $(shell $(CXX) -dumpmachine)
+    ifeq ($(OS),Windows_NT)
+        HOST_ARCH := $(PROCESSOR_ARCHITEW6432)
+        ifeq ($(HOST_ARCH),)
+            HOST_ARCH := $(PROCESSOR_ARCHITECTURE)
+        endif
+    else
+        HOST_ARCH := $(shell uname -m 2>/dev/null)
+    endif
+    ifneq ($(filter aarch64% arm64% AARCH64% ARM64%,$(TARGET_ARCH)),)
+        ifneq ($(filter aarch64 AARCH64 arm64 ARM64,$(HOST_ARCH)),)
+            CXXFLAGS += -mcpu=native
+        endif
+    else
+        CXXFLAGS += -mavx -mfma -mavx2
+    endif
 endif
 
 ifeq ($(OS),Windows_NT)
     EXT       := .exe
     MKDIR_P   := mkdir
-    STATIC    ?= 1          # MinGW needs the C++/gomp runtimes bundled
-    CLEAN_CMD = powershell -Command " \
+    CLEAN_CMD = powershell -NoProfile -NonInteractive -Command " \
         Remove-Item -Force -ErrorAction SilentlyContinue clovers.exe; \
         Remove-Item -Force -ErrorAction SilentlyContinue '$(SCRIPTS_DIR)/labeler.exe'; \
-        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue '$(BUILD_DIR)'"
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue '$(BUILD_DIR)'; \
+        if ((Test-Path -LiteralPath clovers.exe) -or \
+            (Test-Path -LiteralPath '$(SCRIPTS_DIR)/labeler.exe') -or \
+            (Test-Path -LiteralPath '$(BUILD_DIR)')) { exit 1 }; \
+        exit 0"
 else
     EXT       :=
     MKDIR_P   := mkdir -p
@@ -62,6 +86,18 @@ endif
 
 ifeq ($(STATIC),1)
     LDFLAGS += -static
+endif
+
+ifeq ($(OS),Windows_NT)
+    ifeq ($(STATIC),1)
+        ifeq ($(OPENMP),1)
+            WIN_TARGET := $(shell $(CXX) -dumpmachine)
+            ifneq ($(filter aarch64-w64-windows-gnu aarch64-w64-mingw32%,$(WIN_TARGET)),)
+                # llvm-mingw provides only the OpenMP import library on Windows.
+                LDFLAGS += -fno-openmp -Wl,-Bdynamic -Wl,-lomp -Wl,-Bstatic
+            endif
+        endif
+    endif
 endif
 
 SRC_FILES := $(wildcard $(SRC_DIR)/*.cpp)

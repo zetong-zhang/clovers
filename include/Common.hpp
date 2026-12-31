@@ -3,9 +3,9 @@
  * 
  * @copyright (C)2026 TUBIC, Tianjin University
  * @authors:  Zetong Z, You Z, Lin Y*, Gao F*
- * @version   1.2.5
+ * @version   1.2.6
  * @date      2026-05-01
- * @modified  2026-12-27
+ * @modified  2026-12-30
  * @license:  GNU-GPLv3
  */
 #pragma once
@@ -69,7 +69,7 @@ static_assert(sizeof(float) == 4, "embedded MLP weights require 32-bit float");
 /* to_string */
 #define Str std::to_string
 /* software version */
-#define VERSION "CLOVERS_v1.2.5"
+#define VERSION "CLOVERS_v1.2.6"
 /* no throw memory error new */
 #define NEW new (std::nothrow)
 /* The buffer size for file reading. */
@@ -79,6 +79,8 @@ static_assert(sizeof(float) == 4, "embedded MLP weights require 32-bit float");
 #define N_MODELS  61
 /* Mininum length of ORFs */
 #define MIN_LEN   75
+/* Discard ORFs containing more than 5% N bases */
+constexpr float MAX_N_CONTENT = 0.05F;
 
 /* error codes */
 #define NON_ERR exit (0x0000)
@@ -185,7 +187,7 @@ namespace term {
 extern char trans_tbl[64];
 /* base-to-address map */
 // T/U = 0  C = 1  A = 2  G = 3
-const char BASE2ADDR[] = {
+const signed char BASE2ADDR[] = {
     -1, -1, -1, -1, -1, -1, -1, -1,
     -1, -1, -1, -1, -1, -1, -1, -1,
     -1, -1, -1, -1, -1, -1, -1, -1,
@@ -232,7 +234,7 @@ constexpr char COMP[] = {
   /* I    J    K    L    M    N    O    P  */
     'N', 'N', 'M', 'N', 'K', 'N', 'N', 'N',
   /* Q    R    S    T    U    V    W    X  */
-    'N', 'Y', 'W', 'A', 'A', 'B', 'S', 'N', 
+    'N', 'Y', 'S', 'A', 'A', 'B', 'W', 'N',
   /* Y    Z */
     'R', 'T', 'N', 'N', 'N', 'N', 'N', 'N',
   /* a    b    c    d    e    f    g    h  */
@@ -240,7 +242,7 @@ constexpr char COMP[] = {
   /* i    j    k    l    m    n    o    p  */
     'n', 'n', 'm', 'n', 'k', 'n', 'n', 'n',
   /* q    r    s    t    u    v    w    x  */
-    'n', 'y', 'w', 'a', 'a', 'b', 's', 'n', 
+    'n', 'y', 's', 'a', 'a', 'b', 'w', 'n',
   /* y    z */
     'r', 't'
 };
@@ -476,7 +478,7 @@ namespace bioinfo {
         }
         /* determine whether the triplet at this position belongs to a set of codons */
         int codon_type(size_t idx, char strand, str_arr &codons) {
-            char codon[3] = { 
+            signed char codon[3] = {
                 BASE2ADDR[(unsigned char) at(idx + 0, strand)],
                 BASE2ADDR[(unsigned char) at(idx + 1, strand)],
                 BASE2ADDR[(unsigned char) at(idx + 2, strand)]
@@ -517,6 +519,7 @@ namespace bioinfo {
 
         float   gc_cont;  // G+C content
         float   G2_cont;  // G2 bias
+        float   n_cont;   // N content
 
         float i_score=0;  // init score
         float c_score=0;  // CSVM score
@@ -607,14 +610,17 @@ namespace bioinfo {
             if (!fs_kind && !types.empty() && types[0] == 5) edge_type = 5;
             if (partial3) edge_type += 3;  // mark a partial 3'-end
             // calculate gc content and g2 bias
-            int gc = 0, G2 = 0;
+            int gc = 0, G2 = 0, n = 0;
             for (int i = 0; i < len; i ++) {
-                int c = BASE2ADDR[(unsigned char) (*this)[i]];
+                char base = (*this)[i];
+                int c = BASE2ADDR[(unsigned char) base];
                 gc += (int) (c == 1 || c == 3);
                 G2 += (int) (c == 3 && i%3 == 1);
+                n += (base == 'N' || base == 'n');
             }
             gc_cont = (float) gc / len;
             G2_cont = (float) G2 * 3 / len;
+            n_cont = (float) n / len;
         }
         /* one-codon base address from the ORF's (possibly repaired) sequence */
         int codon_addr(int pos) {
@@ -1029,7 +1035,10 @@ namespace bioinfo {
                             bool partial5 = (!arr.back().types.empty() && arr.back().types[0] == 5);
                             int ml = (meta_edges && partial5) ? 60 : (int) minlen;
                             if (arr.back().len < ml || arr.back().len > 50000) arr.pop_back();
-                            else arr.back().init();
+                            else {
+                                arr.back().init();
+                                if (arr.back().n_cont > MAX_N_CONTENT) arr.pop_back();
+                            }
                             starts.clear(); types.clear();
                         }
                     }
@@ -1038,7 +1047,10 @@ namespace bioinfo {
                         arr.back().family = next_family ++;
                         int ml = meta_edges ? 60 : (int) minlen;  // stop-less tail ORF
                         if (arr.back().len < ml || arr.back().len > 50000) arr.pop_back();
-                        else arr.back().init(true);
+                        else {
+                            arr.back().init(true);
+                            if (arr.back().n_cont > MAX_N_CONTENT) arr.pop_back();
+                        }
                     }
                 }
                 
@@ -1825,6 +1837,7 @@ namespace model {
         /* early exit over each ORF's candidate list; ee_k == 0 disables */
         int       ee_k = 0;
         float     ee_theta = 0.0F;
+        bool      ignore_low_init = false;
 
         /* encode the (2*HALF+3) bp window centred on candidate start s
          * into out (IN_CH, WC), channel-major; positions wrap modulo the
@@ -2199,7 +2212,8 @@ namespace model {
             int last_id = -1;
             for (int i = 0; i < count; i++) {          // serial: host dedup
                 bioinfo::orf &orf = orfs[i];
-                if (orf.starts.empty() || orf.i_score < 1E-5F) {
+                if (orf.starts.empty()
+                    || (!ignore_low_init && orf.i_score < 1E-5F)) {
                     skip[i] = 1;
                     begin[i + 1] = begin[i];
                     continue;
@@ -2350,8 +2364,10 @@ namespace model {
         }
 
       public:
-        explicit cnn(bioinfo::orfs &orfs, int ee_k = 0, float ee_theta = 0.0F):
-            orfs(orfs), ee_k(ee_k), ee_theta(ee_theta) {}
+        explicit cnn(bioinfo::orfs &orfs, int ee_k = 0, float ee_theta = 0.0F,
+                     bool ignore_low_init = false):
+            orfs(orfs), ee_k(ee_k), ee_theta(ee_theta),
+            ignore_low_init(ignore_low_init) {}
 
         int revise(float edge_anchor = 0.7F) {
             return revise_batched(edge_anchor);

@@ -50,12 +50,12 @@ conda install -c conda-forge -c bioconda clovers
 Or download the latest precompiled binary executable file (Linux/Windows/MacOS, 64-bit) from the [release page](https://tubic.tju.edu.cn/clovers/downloads), and decompress it to the directory of your choice.
 
 ```bash
-wget https://tubic.tju.edu.cn/clovers/static/pkg/clovers-1.2.5-linux64.tar.gz
-# wget https://tubic.tju.edu.cn/clovers/static/pkg/clovers-1.2.5-win64.zip
-# wget https://tubic.tju.edu.cn/clovers/static/pkg/clovers-1.2.5-macos64.tar.gz
-tar -xvf clovers-1.2.5-linux64.tar.gz
-# tar -xvf clovers-1.2.5-win64.zip
-# tar -xvf clovers-1.2.5-macos64.tar.gz
+wget https://tubic.tju.edu.cn/clovers/static/pkg/clovers-1.2.6-linux64.tar.gz
+# wget https://tubic.tju.edu.cn/clovers/static/pkg/clovers-1.2.6-win64.zip
+# wget https://tubic.tju.edu.cn/clovers/static/pkg/clovers-1.2.6-macos64.tar.gz
+tar -xvf clovers-1.2.6-linux64.tar.gz
+# tar -xvf clovers-1.2.6-win64.zip
+# tar -xvf clovers-1.2.6-macos64.tar.gz
 ```
 
 If there is no distribution suitable for your operating system, you can compile and install it from the source code (modify the code yourself if necessary).
@@ -110,9 +110,10 @@ clovers.exe [OPTION...]
 
   **Note:** Auto-selection of codon table function can only determine whether TGA or TAG have been reprogrammed into sense codons.
 * `-l, --minlen`Specify the mininum length (nt) of ORFs. (default: 90)
+  Candidate ORFs containing more than 5% `N` bases are discarded before scoring.
 * `-c, --circ`Treat the default topology as circular. Note that the topology for each sequence can be set by the words "circular" or "linear" in the header line (FASTA/GenBank/EMBL), and this option will only take effect when the words do not exist.
 * `-F, --fs-fix`Enable conservative *ab initio* repair of one frameshift per predicted gene (experimental function).
-* `-p, --proc`Select prediction procedure (single or meta). In meta mode, contig-edge ORFs down to 60 nt are kept.
+* `-p, --proc`Select prediction procedure (`single` for single-species genomes, `meta` for metagenomes, or `auto`). Default: `auto`. In meta mode, contig-edge ORFs down to 60 nt are kept.
 * `-s, --thres`Specify putative gene probability score threshold. For chromosomes, the recommended setting is 0.5. For plasmids, viruses, and bacteriophages, the recommended setting is 0.4. (default: 0.5)
 * `-t, --train`
   Write (if none exists) or use the specified training file.
@@ -207,8 +208,8 @@ SQ
   ##gff-version 3
   # trans_tbl: 11
   # NC_000913.3	4641652 bp	circular	UNA	19-MAY-2026
-  NC_000913.3	CLOVERS_v1.2.5	CDS	337	2799	0.974	+	0	ID=ORF000001;partial=00;r_score=0.991
-  NC_000913.3	CLOVERS_v1.2.5	CDS	2801	3733	0.968	+	0	ID=ORF000002;partial=00;r_score=0.985
+  NC_000913.3	CLOVERS_v1.2.6	CDS	337	2799	0.974	+	0	ID=ORF000001;partial=00;r_score=0.991
+  NC_000913.3	CLOVERS_v1.2.6	CDS	2801	3733	0.968	+	0	ID=ORF000002;partial=00;r_score=0.985
   . . .
   ```
 
@@ -222,13 +223,13 @@ SQ
                        /locus_tag=ORF000001
                        /transl_table=11
                        /codon_start=1
-                       /note="Derived by protein-coding gene prediction method: CLOVERS_v1.2.5"
+                       /note="Derived by protein-coding gene prediction method: CLOVERS_v1.2.6"
                        /translation="MRVLKFGG...LGV*"
        CDS             2801..3733
                        /locus_tag=ORF000002
                        /transl_table=11
                        /codon_start=1
-                       /note="Derived by protein-coding gene prediction method: CLOVERS_v1.2.5"
+                       /note="Derived by protein-coding gene prediction method: CLOVERS_v1.2.6"
                        /translation="MVKVYAPA...LEN*"
   . . .
   ORIGIN

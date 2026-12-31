@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.2.6] - 2026-12-30
+
+### Changed
+
+- When `-p` is omitted, the procedure is selected automatically between `single` (single-species genome) and `meta` (metagenome).
+- Metagenome mode no longer rejects inputs with more than 1,000,000 candidate ORFs.
+- Candidate ORFs containing more than 5% `N` bases are discarded before scoring.
+- TISA-CNN no longer skips ORFs with `i_score < 1e-5` on genomes smaller than 20 kb.
+
+### Fixed
+
+- Corrected IUPAC `S`/`W` complement handling in reverse-strand and FNA outputs.
+- Fixed native ARM64 Linux builds by using signed character storage for base encoding and selecting architecture-appropriate `NATIVE` flags in the Makefile.
+- Added Windows ARM64 build support with `llvm-mingw` and its OpenMP import library.
+
 ## [1.2.5] - 2026-12-27
 
 ### Changed
